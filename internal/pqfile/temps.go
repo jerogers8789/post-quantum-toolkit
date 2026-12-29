@@ -32,6 +32,17 @@ func TrackTemp(path string) {
 	tempMu.Unlock()
 }
 
+// TrackOpen records a temp path and its open handle. Interrupt cleanup closes
+// the handle before deleting the path, which Windows requires.
+func TrackOpen(path string, file *os.File) {
+	if path == "" {
+		return
+	}
+	tempMu.Lock()
+	tempPaths[path] = trackedPath{file: file}
+	tempMu.Unlock()
+}
+
 // TrackReservation records a folder reservation. Cleanup removes it only if it
 // is still the same empty directory this run created.
 func TrackReservation(path string, info os.FileInfo) {
@@ -105,12 +116,21 @@ func CleanupTemps() {
 				_ = os.Remove(p)
 			}
 		case tracked.partial:
-			if samePartial(p, tracked) {
+			owned := samePartial(p, tracked)
+			closeTracked(tracked)
+			if owned {
 				_ = os.Remove(p)
 			}
 		default:
+			closeTracked(tracked)
 			_ = os.RemoveAll(p)
 		}
+	}
+}
+
+func closeTracked(tracked trackedPath) {
+	if tracked.file != nil {
+		_ = tracked.file.Close()
 	}
 }
 

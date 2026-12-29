@@ -68,8 +68,11 @@ func TestCleanupKeepsReplacedPartialFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	TrackPartial(dst, held, info)
-	if err := held.Close(); err != nil {
-		t.Fatal(err)
+	if runtime.GOOS == "windows" {
+		// Windows cannot replace a path while this handle is open.
+		if err := held.Close(); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := os.Remove(dst); err != nil {
 		t.Fatal(err)

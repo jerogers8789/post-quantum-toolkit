@@ -4,54 +4,50 @@
 ![Go](https://img.shields.io/badge/Go-1.26%2B-00ADD8?logo=go&logoColor=white)
 
 A Go toolkit for post-quantum file encryption and a read-only server readiness check.
-The `pqfile` command encrypts files and folders with ML-KEM-768 key wrapping and
-AES-256-GCM. Companion scripts check whether a Linux or Windows host is ready for
-hybrid post-quantum SSH and TLS.
+`pqfile` encrypts files and folders with ML-KEM-768 key wrapping and AES-256-GCM.
+Companion scripts check whether a Linux or Windows host is ready for hybrid
+post-quantum SSH and TLS.
 
 **Author:** Jeremiah Rogers, Oak Glen Tech Solutions
 
 This is demonstration software for learning and evaluation. It is not a production
 cryptosystem.
 
-## 30-second overview
+## Why this exists
 
 `pqfile` encrypts a file or folder so that only the holder of an ML-KEM-768 secret
-key can open it. Each file gets a fresh AES-256-GCM data key. That data key is
-wrapped with a shared secret from ML-KEM-768, the NIST key-encapsulation standard
-(FIPS 203).
+key can open it. Each file gets a fresh AES-256-GCM data key, and that data key is
+wrapped with a shared secret from ML-KEM-768 (NIST FIPS 203).
 
 RSA and elliptic-curve key exchange can be broken later by a large quantum computer.
 The risk that matters now is **harvest now, decrypt later**: an attacker copies
-encrypted files or records traffic today and decrypts it when that hardware exists.
-ML-KEM-768 protects the key wrap against that future attack. AES-256-GCM protects
-the file contents and detects tampering. AES-256 is already considered strong
-against quantum search; the weak point is how the key is wrapped.
+encrypted files today and decrypts them when that hardware exists. ML-KEM-768
+protects the key wrap against that future attack. AES-256-GCM protects the file
+contents and detects tampering. AES-256 is already considered strong against
+quantum search; the weak point is how the key is wrapped.
+
+Post-quantum algorithms use problems that are hard for both classical and quantum
+computers. Production rollouts are usually hybrid, so a connection stays safe if
+either the classical half or the post-quantum half holds.
 
 ## Quick start
+
+On Windows, build `pqfile.exe` and run `.\pqfile.exe` in place of `./pqfile`.
 
 ```bash
 git clone https://github.com/jerogers8789/post-quantum-toolkit.git
 cd post-quantum-toolkit
 go build -o pqfile ./cmd/pqfile
+mkdir -p docs/sub
+printf 'post-quantum notes\n' > docs/notes.txt
+printf 'folder item\n' > docs/sub/item.txt
 ./pqfile genkey example-keypair.json
 ./pqfile pubkey example-keypair.json example-public.json
-./pqfile encrypt example-public.json notes.txt notes.pqf
+./pqfile encrypt example-public.json docs/notes.txt notes.pqf
 ./pqfile decrypt example-keypair.json notes.pqf notes.out
 ```
 
 Keep `example-keypair.json` offline. Share only the public key file.
-
-## Why post-quantum matters
-
-Most public-key cryptography in use today — RSA and elliptic-curve schemes — depends
-on problems that a large enough quantum computer could solve with Shor's algorithm.
-That machine is not here yet at the scale needed to break RSA-2048. Data that must
-stay secret for ten years or more is already exposed to harvest-now, decrypt-later
-collection.
-
-Post-quantum algorithms use different mathematical problems that are hard for both
-classical and quantum computers. In practice the rollout is usually hybrid: classical
-and post-quantum together, so a connection stays safe if either half holds.
 
 ## Features
 
@@ -80,14 +76,16 @@ cd post-quantum-toolkit
 go build -o pqfile ./cmd/pqfile
 ```
 
+```powershell
+go build -o pqfile.exe ./cmd/pqfile
+```
+
 Cross-compile from the same source:
 
 ```bash
 GOOS=windows GOARCH=amd64 go build -o pqfile.exe ./cmd/pqfile
 GOOS=linux   GOARCH=amd64 go build -o pqfile     ./cmd/pqfile
 ```
-
-Run the tests:
 
 ```bash
 go test ./...
@@ -96,47 +94,42 @@ go test ./...
 ## Usage
 
 ```text
-pqfile — post-quantum file encryptor (ML-KEM-768 + AES-256-GCM)
-
-Usage:
-  pqfile <command> [arguments]
-
-Commands:
-  genkey       Generate an ML-KEM-768 keypair
-  pubkey       Export the public half of a keypair
-  encrypt      Encrypt a single file to a .pqf envelope
-  decrypt      Decrypt a .pqf file
-  encrypt-dir  Pack a directory and encrypt it
-  decrypt-dir  Decrypt and unpack a directory archive
-  version      Print the pqfile version
-  help         Show help for pqfile or one command
-
-Run "pqfile help <command>" for command-specific help.
-This is demonstration software, not a production cryptosystem.
+pqfile genkey [--force] <keypair.json>
+pqfile pubkey [--force] <keypair.json> <pubkey.json>
+pqfile encrypt [--force] <keypair.json> <infile> <outfile.pqf>
+pqfile decrypt [--force] <keypair.json> <infile.pqf> <outfile>
+pqfile encrypt-dir [--force] <keypair.json> <indir> <outfile.pqf>
+pqfile decrypt-dir <keypair.json> <infile.pqf> <outdir>
 ```
 
-Create a keypair once, store the file offline, then encrypt and decrypt:
+Run `pqfile help` or `pqfile help <command>` for the full text.
+
+The sample session below uses these exact files:
 
 ```bash
+mkdir -p docs/sub
+printf 'post-quantum notes\n' > docs/notes.txt
+printf 'folder item\n' > docs/sub/item.txt
 ./pqfile genkey example-keypair.json
 ./pqfile pubkey example-keypair.json example-public.json
-./pqfile encrypt example-public.json notes.txt notes.pqf
+./pqfile encrypt example-public.json docs/notes.txt notes.pqf
 ./pqfile decrypt example-keypair.json notes.pqf notes.out
-./pqfile encrypt-dir example-public.json ./docs docs.pqf
-./pqfile decrypt-dir example-keypair.json docs.pqf ./docs-restored
+./pqfile encrypt-dir example-public.json docs docs.pqf
+./pqfile decrypt-dir example-keypair.json docs.pqf restored
 ```
 
+`docs/notes.txt` is `post-quantum notes` plus a trailing newline (19 bytes).
+`docs/sub/item.txt` is `folder item` plus a trailing newline (12 bytes).
+
 `genkey` refuses to overwrite an existing keypair, because losing a keypair makes
-every file encrypted to it unrecoverable. Encrypt, decrypt, and `pubkey` also
-refuse to overwrite an existing output unless `--force` is given. The output path
-cannot be the input file or the key file. `decrypt-dir` never replaces an existing
-folder, even with `--force`; remove that folder first.
+every file encrypted to it unrecoverable. Encrypt, decrypt, and `pubkey` refuse to
+overwrite an existing output unless `--force` is given. The output path cannot be
+the input file or the key file. `decrypt-dir` never replaces an existing folder;
+remove that folder first.
 
 ### Sample output
 
-The following is real output from a local run of `pqfile 1.3.0`. The input file
-`docs/notes.txt` contained `post-quantum notes`. The folder `docs` also contained
-`docs/sub/item.txt`.
+Real output from `pqfile 1.3.0` after creating the files above:
 
 ```text
 $ ./pqfile version
@@ -161,8 +154,7 @@ $ ./pqfile decrypt-dir example-keypair.json docs.pqf restored
 Decrypted 4769 bytes -> 2 files in restored
 ```
 
-The restored tree contained `restored/notes.txt` and `restored/sub/item.txt`, and
-both files matched the originals. `notes.out` matched `docs/notes.txt`.
+`notes.out`, `restored/notes.txt`, and `restored/sub/item.txt` matched the originals.
 
 ### Audit scripts
 
@@ -189,21 +181,18 @@ docs/                Server checklist
 ```
 
 ```mermaid
-flowchart LR
+flowchart TB
   pub[Recipient public key] --> kem[ML-KEM-768 encapsulate]
-  kem --> ss[Shared secret]
-  ss --> hkdf[HKDF-SHA256 wrap key]
-  data[Fresh AES-256 data key] --> wrap[AES-256-GCM wrap]
+  kem --> hkdf[HKDF-SHA256 wrap key]
+  data[Fresh AES-256 data key] --> wrap[Wrap data key]
   hkdf --> wrap
-  plain[File or tar archive] --> chunks[AES-256-GCM 1 MiB chunks]
+  plain[File or tar archive] --> chunks[AES-256-GCM chunks]
   data --> chunks
   wrap --> pqf[PQF3 file]
   chunks --> pqf
   pqf --> unwrap[Secret key unwraps data key]
   unwrap --> out[Restored plaintext]
 ```
-
-Envelope encryption works like this:
 
 1. Generate a fresh random 32-byte data key for each file or folder archive.
 2. Encrypt the payload with AES-256-GCM under that data key.
@@ -214,7 +203,7 @@ Envelope encryption works like this:
 5. Write the KEM ciphertext, wrapped data key, and payload ciphertext to a `.pqf` file.
 
 Only the holder of the ML-KEM secret seed can unwrap the data key. The public key
-alone is enough to encrypt; export it with `pqfile pubkey`.
+alone is enough to encrypt.
 
 PQF3 layout:
 
@@ -231,8 +220,7 @@ Reordered, dropped, duplicated, or truncated chunks fail authentication.
 PQF1 and PQF2 files still decrypt; new files are written as PQF3.
 
 Folder encryption packs the directory into a tar archive first, then encrypts that
-archive as one envelope. One `.pqf` file is easy to copy and restore; the trade-off
-is that the whole folder is decrypted together.
+archive as one envelope. The whole folder is decrypted together.
 
 ## Security design
 
@@ -241,19 +229,16 @@ The data key is wrapped to one ML-KEM-768 public key. PQF3 authenticates the
 header, including the KEM ciphertext, on every chunk. A modified ciphertext fails
 closed and does not replace an existing output.
 
-**Threat model.** The design assumes the recipient's secret key stays private, the
-public key used for encryption is the intended recipient's key, and the attacker
-can read, copy, or modify `.pqf` files. It does not assume the sender is
-authenticated. Anyone who has the public key can create a file the secret-key
-holder will decrypt.
+**Threat model.** The recipient's secret key stays private, the public key used
+for encryption is the intended recipient's key, and an attacker can read, copy, or
+modify `.pqf` files. The sender is not authenticated. Anyone who has the public
+key can create a file the secret-key holder will decrypt.
 
 **What the CLI also refuses.** An output path cannot be the input or the key file.
 `encrypt-dir` will not write the archive inside the source folder. `decrypt-dir`
 will not replace an existing folder, and it will not restore into a folder that
 contains the archive or the key. Restored symlinks that resolve outside the folder
 are dropped.
-
-**Limitations.** See the list below. This is demonstration software.
 
 ## Limitations
 
@@ -275,7 +260,7 @@ are dropped.
   and an exclusive create otherwise.
 - An interrupt can leave a temp file beside the destination. The CLI removes
   tracked temp files on SIGINT, SIGTERM, and SIGHUP when it can. A SIGHUP that
-  was already ignored, as under `nohup`, is left ignored.
+  was already ignored, as under `nohup`, is left ignored. SIGKILL cannot be handled.
 - PQF1 decryption still reads the whole legacy file into memory. New files are PQF3.
 - The audit scripts report versions and configuration. They do not change a host,
   and a PASS is not a substitute for verifying a live handshake.

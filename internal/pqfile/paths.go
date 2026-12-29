@@ -107,7 +107,10 @@ func splitResolvedStart(path string) (string, string, error) {
 	if vol != "" {
 		rest = path[len(vol):]
 	}
-	rooted := rest != "" && (rest[0] == '/' || rest[0] == '\\')
+	rooted := rest != "" && rest[0] == '/'
+	if runtime.GOOS == "windows" && rest != "" && rest[0] == '\\' {
+		rooted = true
+	}
 	if vol != "" && rooted {
 		return vol + string(os.PathSeparator), strings.TrimLeft(rest, `/\`), nil
 	}

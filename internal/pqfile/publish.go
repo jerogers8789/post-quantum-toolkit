@@ -116,6 +116,9 @@ func publishDir(tmpDir, dst string) error {
 		ReleaseTempCleanup()
 		return err
 	}
+	// Windows loads a directory's file identifier on the first SameFile call.
+	// Capture it now so a later replacement cannot look like this reservation.
+	_ = os.SameFile(reserved, reserved)
 	TrackReservation(dst, reserved)
 	ReleaseTempCleanup()
 	if err := os.Rename(tmpDir, dst); err == nil {

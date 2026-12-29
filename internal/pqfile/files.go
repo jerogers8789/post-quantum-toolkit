@@ -40,7 +40,7 @@ func EncryptFile(ek *mlkem.EncapsulationKey768, srcPath, dstPath string, force b
 	if err != nil {
 		return 0, 0, err
 	}
-	TrackTemp(tmp.Name())
+	TrackOpen(tmp.Name(), tmp)
 	defer UntrackTemp(tmp.Name())
 	if err := EncryptStream(ek, src, tmp); err != nil {
 		_ = tmp.Close()
@@ -71,7 +71,7 @@ func DecryptFile(dk *mlkem.DecapsulationKey768, srcPath, dstPath string, force b
 	if err != nil {
 		return 0, 0, err
 	}
-	TrackTemp(tmp.Name())
+	TrackOpen(tmp.Name(), tmp)
 	defer UntrackTemp(tmp.Name())
 	if err := decryptToWriter(dk, srcPath, tmp); err != nil {
 		_ = tmp.Close()
@@ -120,7 +120,7 @@ func EncryptDir(ek *mlkem.EncapsulationKey768, dir, dstPath string, force bool, 
 		<-errCh
 		return 0, err
 	}
-	TrackTemp(tmp.Name())
+	TrackOpen(tmp.Name(), tmp)
 	defer UntrackTemp(tmp.Name())
 	encErr := EncryptStream(ek, pr, tmp)
 	_ = pr.Close()

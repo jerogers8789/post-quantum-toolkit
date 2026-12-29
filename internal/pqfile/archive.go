@@ -94,6 +94,7 @@ func UnpackDir(src io.Reader, outDir string) (int, error) {
 
 	tr := tar.NewReader(src)
 	count := 0
+	skippedLinks := map[string]bool{}
 	for {
 		hdr, err := tr.Next()
 		if err == io.EOF {
@@ -140,10 +141,12 @@ func UnpackDir(src io.Reader, outDir string) (int, error) {
 		case tar.TypeSymlink:
 			if hdr.Linkname == "" {
 				fmt.Fprintf(os.Stderr, "warning: symlink %q has no stored target; skipped\n", hdr.Name)
+				skippedLinks[name] = true
 				continue
 			}
 			if unsafeSymlinkTarget(name, hdr.Linkname) {
 				fmt.Fprintf(os.Stderr, "warning: symlink %q has an unsafe target %q; skipped\n", hdr.Name, hdr.Linkname)
+				skippedLinks[name] = true
 				continue
 			}
 			if err := mkdirAllRoot(root, path.Dir(name)); err != nil {
@@ -158,7 +161,7 @@ func UnpackDir(src io.Reader, outDir string) (int, error) {
 			// Skip device nodes, fifos, and other special files.
 		}
 	}
-	removed, err := pruneEscapingSymlinks(outDir)
+	removed, err := pruneEscapingSymlinks(outDir, skippedLinks)
 	if err != nil {
 		return count, err
 	}
@@ -271,8 +274,11 @@ func unsafeSymlinkTarget(linkName, linkname string) bool {
 	return resolved == ".." || strings.HasPrefix(resolved, "../")
 }
 
-func pruneEscapingSymlinks(outDir string) (int, error) {
+func pruneEscapingSymlinks(outDir string, skipped map[string]bool) (int, error) {
 	removedNames := map[string]bool{}
+	for name := range skipped {
+		removedNames[name] = true
+	}
 	removed := 0
 	for {
 		changed := false
