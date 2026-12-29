@@ -2,98 +2,108 @@ package pqfile
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 )
 
 // publishFile moves tmp to dst. Without force, the destination must not exist.
+// With force, the new file replaces the destination in one rename, so the
+// original stays in place until that rename succeeds.
 func publishFile(tmp, dst string, force bool) error {
 	if !force {
-		if err := os.Link(tmp, dst); err != nil {
-			return err
+		return publishFileNoReplace(tmp, dst)
+	}
+	if info, err := os.Lstat(dst); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("%s is a symlink; refusing to overwrite through it", dst)
+	} else if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return renameReplace(tmp, dst)
+}
+
+func publishFileNoReplace(tmp, dst string) error {
+	if err := os.Link(tmp, dst); err == nil {
+		// The destination is published. A leftover temp name is not a failure.
+		_ = os.Remove(tmp)
+		return nil
+	} else if _, statErr := os.Lstat(dst); statErr == nil {
+		return err
+	}
+	// Hard links are unavailable on some filesystems, including FAT and exFAT.
+	return publishExclusiveCopy(tmp, dst)
+}
+
+func publishExclusiveCopy(tmp, dst string) error {
+	in, err := os.Open(tmp)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, outputFileMode)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	closeErr := out.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = os.Remove(dst)
+		if copyErr != nil {
+			return copyErr
 		}
-		return os.Remove(tmp)
+		return closeErr
 	}
-	return replaceExisting(tmp, dst)
+	_ = os.Remove(tmp)
+	return nil
 }
 
-// publishDir moves tmpDir to dst. Without force, dst is created exclusively
-// first so a directory that appears mid-operation is not replaced.
-func publishDir(tmpDir, dst string, force bool) error {
-	if !force {
-		return publishDirNoReplace(tmpDir, dst)
+// publishDir moves tmpDir to dst. An existing destination is never replaced.
+func publishDir(tmpDir, dst string) error {
+	if _, err := os.Lstat(dst); err == nil {
+		return fmt.Errorf("%s already exists; remove it before restoring a folder", dst)
+	} else if !os.IsNotExist(err) {
+		return err
 	}
-	return replaceExistingDir(tmpDir, dst)
-}
-
-func publishDirNoReplace(tmpDir, dst string) error {
 	if err := os.Mkdir(dst, privateDirMode); err != nil {
 		return err
 	}
+	TrackTemp(dst)
+	reserved, err := os.Lstat(dst)
+	if err != nil {
+		_ = os.Remove(dst)
+		UntrackTemp(dst)
+		return err
+	}
 	if err := os.Rename(tmpDir, dst); err == nil {
+		UntrackTemp(dst)
 		return nil
 	}
-	// Windows cannot rename over an existing directory, including the empty
-	// one we just created. Remove only that empty directory, then retry.
+	// Windows cannot rename a directory over the empty reservation. Remove
+	// that reservation only if it is still the empty directory created here.
+	if !sameEmptyDir(dst, reserved) {
+		UntrackTemp(dst)
+		return fmt.Errorf("%s changed during restore; refusing to replace it", dst)
+	}
 	if err := os.Remove(dst); err != nil {
 		return err
+	}
+	UntrackTemp(dst)
+	if _, err := os.Lstat(dst); err == nil {
+		return fmt.Errorf("%s appeared during restore; refusing to replace it", dst)
 	}
 	return os.Rename(tmpDir, dst)
 }
 
-func replaceExisting(tmp, dst string) error {
-	backup := dst + ".pqfile-bak"
-	_ = os.Remove(backup)
-	hadDest := false
-	if _, err := os.Lstat(dst); err == nil {
-		if err := os.Rename(dst, backup); err != nil {
-			return err
-		}
-		hadDest = true
-		TrackTemp(backup)
-		defer UntrackTemp(backup)
-	} else if !os.IsNotExist(err) {
-		return err
+func sameEmptyDir(path string, reserved os.FileInfo) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return false
 	}
-	if err := os.Rename(tmp, dst); err != nil {
-		if hadDest {
-			_ = os.Rename(backup, dst)
-		}
-		return err
+	if !os.SameFile(reserved, info) {
+		return false
 	}
-	if hadDest {
-		_ = os.Remove(backup)
-	}
-	return nil
-}
-
-func replaceExistingDir(tmpDir, dst string) error {
-	backup := dst + ".pqfile-bak"
-	_ = os.RemoveAll(backup)
-	hadDest := false
-	if info, err := os.Lstat(dst); err == nil {
-		if info.Mode()&os.ModeSymlink != 0 {
-			return fmt.Errorf("%s is a symlink; refusing to overwrite through it", dst)
-		}
-		if err := os.Rename(dst, backup); err != nil {
-			return err
-		}
-		hadDest = true
-		TrackTemp(backup)
-		defer UntrackTemp(backup)
-	} else if !os.IsNotExist(err) {
-		return err
-	}
-	if err := os.Rename(tmpDir, dst); err != nil {
-		if hadDest {
-			_ = os.Rename(backup, dst)
-		}
-		return err
-	}
-	if hadDest {
-		_ = os.RemoveAll(backup)
-	}
-	return nil
+	entries, err := os.ReadDir(path)
+	return err == nil && len(entries) == 0
 }
 
 func finishTemp(tmp *os.File, dst string, mode os.FileMode, force bool) error {

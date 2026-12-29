@@ -103,7 +103,8 @@ Create a keypair once, store the file offline, then encrypt and decrypt:
 `genkey` refuses to overwrite an existing keypair, because losing a keypair makes
 every file encrypted to it unrecoverable. Encrypt, decrypt, and `pubkey` also
 refuse to overwrite an existing output unless `--force` is given. The output path
-cannot be the input file or the key file.
+cannot be the input file or the key file. `decrypt-dir` never replaces an existing
+folder, even with `--force`; remove that folder first.
 
 ### Sample output
 
@@ -204,9 +205,13 @@ is that the whole folder is decrypted together.
   files). Original archive modes are not restored.
 - Folder archives must be decrypted as a whole to recover one file inside them.
 - Device nodes, FIFOs, and other special files may be stored in the archive, but they are skipped when unpacking.
-- Absolute or escaping symlink targets are skipped with a warning.
+- Absolute or escaping symlink targets are skipped with a warning, including
+  chained links whose final target would leave the restored folder.
+- Creating a new output file uses a hard link when the filesystem supports one,
+  and an exclusive create otherwise.
 - An interrupt can leave a temp file beside the destination. The CLI removes
-  tracked temp files on SIGINT and SIGTERM when it can.
+  tracked temp files on SIGINT, SIGTERM, and SIGHUP when it can. A SIGHUP that
+  was already ignored, as under `nohup`, is left ignored.
 - PQF1 decryption still reads the whole legacy file into memory. New files are PQF3.
 - The audit scripts report versions and configuration. They do not change a host,
   and a PASS is not a substitute for verifying a live handshake.

@@ -272,27 +272,21 @@ func unsafeSymlinkTarget(linkName, linkname string) bool {
 }
 
 func pruneEscapingSymlinks(outDir string) (int, error) {
-	rootAbs, err := filepath.Abs(outDir)
-	if err != nil {
-		return 0, err
-	}
-	if resolved, err := filepath.EvalSymlinks(rootAbs); err == nil {
-		rootAbs = resolved
-	}
 	removed := 0
-	err = filepath.WalkDir(outDir, func(p string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(outDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if p == outDir || d.Type()&os.ModeSymlink == 0 {
 			return nil
 		}
-		if symlinkResolvesInside(rootAbs, p) {
-			return nil
-		}
 		rel, relErr := filepath.Rel(outDir, p)
 		if relErr != nil {
-			rel = p
+			return relErr
+		}
+		rel = filepath.ToSlash(rel)
+		if symlinkStaysInside(outDir, rel) {
+			return nil
 		}
 		fmt.Fprintf(os.Stderr, "warning: symlink %q resolves outside the output directory; skipped\n", rel)
 		if err := os.Remove(p); err != nil {
@@ -304,19 +298,68 @@ func pruneEscapingSymlinks(outDir string) (int, error) {
 	return removed, err
 }
 
-func symlinkResolvesInside(rootAbs, linkPath string) bool {
-	resolved, err := filepath.EvalSymlinks(linkPath)
-	if err == nil {
-		return samePath(rootAbs, resolved) || pathInside(rootAbs, resolved)
+// symlinkStaysInside resolves a restored symlink component by component.
+// Missing intermediate names are kept in the path so a later ".." is applied
+// after any symlink that is already present, including chained links.
+func symlinkStaysInside(root, linkRel string) bool {
+	_, ok := resolveRestoredLink(root, linkRel, 0)
+	return ok
+}
+
+func resolveRestoredLink(root, linkRel string, depth int) (string, bool) {
+	if depth > 40 {
+		return "", false
 	}
-	// Dangling link: resolve the target text without requiring the leaf to exist.
-	target, err := os.Readlink(linkPath)
+	target, err := os.Readlink(filepath.Join(root, filepath.FromSlash(linkRel)))
 	if err != nil {
-		return false
+		return "", false
 	}
-	if filepath.IsAbs(target) || strings.HasPrefix(target, "/") {
-		return false
+	if filepath.IsAbs(target) || strings.HasPrefix(target, "/") || filepath.VolumeName(filepath.FromSlash(target)) != "" {
+		return "", false
 	}
-	joined := filepath.Clean(filepath.Join(filepath.Dir(linkPath), target))
-	return samePath(rootAbs, joined) || pathInside(rootAbs, joined)
+	return walkRestored(root, path.Dir(linkRel), filepath.ToSlash(target), depth)
+}
+
+func walkRestored(root, cur, target string, depth int) (string, bool) {
+	if cur == "" {
+		cur = "."
+	}
+	for _, part := range strings.Split(target, "/") {
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			if cur == "." {
+				return "", false
+			}
+			cur = path.Dir(cur)
+			continue
+		}
+		next := part
+		if cur != "." {
+			next = cur + "/" + part
+		}
+		full := filepath.Join(root, filepath.FromSlash(next))
+		fi, err := os.Lstat(full)
+		if err != nil {
+			if os.IsNotExist(err) {
+				cur = next
+				continue
+			}
+			return "", false
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			landed, ok := resolveRestoredLink(root, next, depth+1)
+			if !ok {
+				return "", false
+			}
+			cur = landed
+			continue
+		}
+		cur = next
+	}
+	if cur == ".." || strings.HasPrefix(cur, "../") {
+		return "", false
+	}
+	return cur, true
 }

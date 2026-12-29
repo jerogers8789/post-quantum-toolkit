@@ -64,7 +64,7 @@ func CheckDestDoesNotContain(dest string, protected ...string) error {
 		if err != nil {
 			return err
 		}
-		if samePath(destAbs, pAbs) || pathInside(destAbs, pAbs) {
+		if samePath(destAbs, pAbs) || pathInside(destAbs, pAbs) || ancestorByIdentity(dest, p) {
 			return fmt.Errorf("destination %s contains %s; refusing to replace it", dest, p)
 		}
 	}
@@ -81,37 +81,86 @@ func CheckOutputNotInside(dir, outPath string) error {
 	if err != nil {
 		return err
 	}
-	if samePath(dirAbs, outAbs) || pathInside(dirAbs, outAbs) {
+	if samePath(dirAbs, outAbs) || pathInside(dirAbs, outAbs) || ancestorByIdentity(dir, outPath) {
 		return fmt.Errorf("output %s is inside source directory %s", outPath, dir)
 	}
 	return nil
 }
 
+// resolvedPath walks path in filesystem order: each symlink is followed before
+// a later ".." is applied. filepath.Abs is not used first, because it removes
+// ".." before the operating system would.
 func resolvedPath(path string) (string, error) {
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
+	if path == "" {
+		return "", fmt.Errorf("empty path")
 	}
-	abs = filepath.Clean(abs)
-	if resolved, err := filepath.EvalSymlinks(abs); err == nil {
-		return resolved, nil
-	}
-	// Resolve the longest existing prefix so a missing leaf still follows
-	// symlinked parents.
-	cur := abs
-	var missing []string
-	for {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			break
+	var cur string
+	var rest string
+	if filepath.IsAbs(path) {
+		vol := filepath.VolumeName(path)
+		cur = vol + string(os.PathSeparator)
+		rest = strings.TrimPrefix(path, cur)
+		if rest == "" {
+			rest = strings.TrimPrefix(path, vol)
 		}
-		missing = append([]string{filepath.Base(cur)}, missing...)
-		cur = parent
-		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
-			return filepath.Join(append([]string{resolved}, missing...)...), nil
+	} else {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		cur = wd
+		rest = path
+	}
+	return walkPath(cur, rest, 0)
+}
+
+func walkPath(cur, rest string, depth int) (string, error) {
+	if depth > 40 {
+		return "", fmt.Errorf("too many symlinks while resolving path")
+	}
+	for _, part := range splitPath(rest) {
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := filepath.Join(cur, part)
+		fi, err := os.Lstat(next)
+		if err != nil {
+			if os.IsNotExist(err) {
+				cur = next
+				continue
+			}
+			return "", err
+		}
+		if fi.Mode()&os.ModeSymlink == 0 {
+			cur = next
+			continue
+		}
+		target, err := os.Readlink(next)
+		if err != nil {
+			return "", err
+		}
+		if filepath.IsAbs(target) {
+			cur, err = resolvedPath(target)
+			if err != nil {
+				return "", err
+			}
+			continue
+		}
+		cur, err = walkPath(cur, target, depth+1)
+		if err != nil {
+			return "", err
 		}
 	}
-	return abs, nil
+	return cur, nil
+}
+
+func splitPath(path string) []string {
+	path = strings.ReplaceAll(path, "\\", "/")
+	return strings.Split(path, "/")
 }
 
 func pathInside(parent, child string) bool {
@@ -123,6 +172,31 @@ func pathInside(parent, child string) bool {
 		return false
 	}
 	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
+
+func ancestorByIdentity(dir, child string) bool {
+	dirInfo, err := os.Stat(dir)
+	if err != nil || !dirInfo.IsDir() {
+		return false
+	}
+	cur, err := resolvedPath(child)
+	if err != nil {
+		return false
+	}
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		cur = parent
+		info, err := os.Stat(cur)
+		if err != nil {
+			continue
+		}
+		if os.SameFile(dirInfo, info) {
+			return true
+		}
+	}
 }
 
 func samePath(a, b string) bool {

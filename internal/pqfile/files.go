@@ -146,15 +146,19 @@ func EncryptDir(ek *mlkem.EncapsulationKey768, dir, dstPath string, force bool, 
 }
 
 // DecryptDir decrypts a folder archive into a private temp directory, then
-// renames that directory into place. Existing output directories are refused
-// unless force is true.
+// renames that directory into place. An existing output directory is always
+// refused. Remove it first; --force does not replace a folder.
 func DecryptDir(dk *mlkem.DecapsulationKey768, srcPath, outDir string, force bool, keyPath string) (inSize int64, files int, err error) {
-	if err := CheckOutputPath(outDir, force, srcPath, keyPath); err != nil {
-		return 0, 0, err
-	}
 	if err := CheckDestDoesNotContain(outDir, srcPath, keyPath); err != nil {
 		return 0, 0, err
 	}
+	if err := CheckOutputPath(outDir, false, srcPath, keyPath); err != nil {
+		if _, statErr := os.Lstat(outDir); statErr == nil {
+			return 0, 0, fmt.Errorf("%s already exists; remove it before restoring a folder", outDir)
+		}
+		return 0, 0, err
+	}
+	_ = force
 	parent := filepath.Dir(outDir)
 	if parent == "" {
 		parent = "."
@@ -178,7 +182,7 @@ func DecryptDir(dk *mlkem.DecapsulationKey768, srcPath, outDir string, force boo
 		_ = os.RemoveAll(tmpDir)
 		return 0, n, err
 	}
-	if err := publishDir(tmpDir, outDir, force); err != nil {
+	if err := publishDir(tmpDir, outDir); err != nil {
 		_ = os.RemoveAll(tmpDir)
 		return 0, n, err
 	}

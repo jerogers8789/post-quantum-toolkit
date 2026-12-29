@@ -47,7 +47,17 @@ func CleanupTemps() {
 func InstallTempCleanup() {
 	cleanupOnce.Do(func() {
 		ch := make(chan os.Signal, 1)
-		signal.Notify(ch, interruptSignals()...)
+		var sigs []os.Signal
+		for _, sig := range interruptSignals() {
+			if signal.Ignored(sig) {
+				continue
+			}
+			sigs = append(sigs, sig)
+		}
+		if len(sigs) == 0 {
+			return
+		}
+		signal.Notify(ch, sigs...)
 		go func() {
 			<-ch
 			CleanupTemps()

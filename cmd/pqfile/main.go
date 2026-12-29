@@ -279,8 +279,8 @@ Existing outputs are refused unless --force is given.
 
 Decrypt infile.pqf into a private temporary directory, then rename it
 to outdir. Restored directories are 0700 and files are 0600 on Unix.
-Unsafe symlink targets are skipped with a warning. Existing output
-directories are refused unless --force is given.
+Unsafe symlink targets are skipped with a warning. An existing output
+directory is refused. Remove it first; --force does not replace a folder.
 `)
 	}
 }
