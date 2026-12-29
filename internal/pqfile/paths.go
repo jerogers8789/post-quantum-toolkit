@@ -94,24 +94,38 @@ func resolvedPath(path string) (string, error) {
 	if path == "" {
 		return "", fmt.Errorf("empty path")
 	}
-	var cur string
-	var rest string
-	if filepath.IsAbs(path) {
-		vol := filepath.VolumeName(path)
-		cur = vol + string(os.PathSeparator)
-		rest = strings.TrimPrefix(path, cur)
-		if rest == "" {
-			rest = strings.TrimPrefix(path, vol)
-		}
-	} else {
-		wd, err := os.Getwd()
-		if err != nil {
-			return "", err
-		}
-		cur = wd
-		rest = path
+	cur, rest, err := splitResolvedStart(path)
+	if err != nil {
+		return "", err
 	}
 	return walkPath(cur, rest, 0)
+}
+
+func splitResolvedStart(path string) (string, string, error) {
+	vol := filepath.VolumeName(path)
+	rest := path
+	if vol != "" {
+		rest = path[len(vol):]
+	}
+	rooted := rest != "" && (rest[0] == '/' || rest[0] == '\\')
+	if vol != "" && rooted {
+		return vol + string(os.PathSeparator), strings.TrimLeft(rest, `/\`), nil
+	}
+	if vol == "" && rooted {
+		if runtime.GOOS == "windows" {
+			wd, err := os.Getwd()
+			if err != nil {
+				return "", "", err
+			}
+			return filepath.VolumeName(wd) + string(os.PathSeparator), strings.TrimLeft(rest, `/\`), nil
+		}
+		return string(os.PathSeparator), strings.TrimLeft(rest, "/"), nil
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", "", err
+	}
+	return wd, path, nil
 }
 
 func walkPath(cur, rest string, depth int) (string, error) {
@@ -159,7 +173,9 @@ func walkPath(cur, rest string, depth int) (string, error) {
 }
 
 func splitPath(path string) []string {
-	path = strings.ReplaceAll(path, "\\", "/")
+	if runtime.GOOS == "windows" {
+		path = strings.ReplaceAll(path, "\\", "/")
+	}
 	return strings.Split(path, "/")
 }
 

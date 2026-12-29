@@ -117,8 +117,15 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode, force bool, kin
 		return err
 	}
 	if err := os.Link(name, path); err != nil {
-		_ = os.Remove(name)
-		return err
+		if _, statErr := os.Lstat(path); statErr == nil || !hardLinkUnsupported(err) {
+			_ = os.Remove(name)
+			return err
+		}
+		if err := publishExclusiveCopy(name, path, mode); err != nil {
+			_ = os.Remove(name)
+			return err
+		}
+		return nil
 	}
 	return os.Remove(name)
 }

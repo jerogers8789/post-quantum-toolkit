@@ -1,10 +1,12 @@
 package pqfile
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // publishFile moves tmp to dst. Without force, the destination must not exist.
@@ -23,36 +25,72 @@ func publishFile(tmp, dst string, force bool) error {
 }
 
 func publishFileNoReplace(tmp, dst string) error {
-	if err := os.Link(tmp, dst); err == nil {
+	err := os.Link(tmp, dst)
+	if err == nil {
 		// The destination is published. A leftover temp name is not a failure.
 		_ = os.Remove(tmp)
 		return nil
-	} else if _, statErr := os.Lstat(dst); statErr == nil {
+	}
+	if _, statErr := os.Lstat(dst); statErr == nil {
 		return err
 	}
-	// Hard links are unavailable on some filesystems, including FAT and exFAT.
-	return publishExclusiveCopy(tmp, dst)
+	if !hardLinkUnsupported(err) {
+		return err
+	}
+	return publishExclusiveCopy(tmp, dst, outputFileMode)
 }
 
-func publishExclusiveCopy(tmp, dst string) error {
+func hardLinkUnsupported(err error) bool {
+	var errno syscall.Errno
+	if !errors.As(err, &errno) {
+		return false
+	}
+	switch errno {
+	case syscall.EPERM, syscall.EXDEV, syscall.ENOTSUP:
+		return true
+	}
+	// Windows reports unsupported links with these codes on some filesystems.
+	if errno == 1 || errno == 50 {
+		return true
+	}
+	return false
+}
+
+func publishExclusiveCopy(tmp, dst string, mode os.FileMode) error {
 	in, err := os.Open(tmp)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, outputFileMode)
+	HoldTempCleanup()
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
+		ReleaseTempCleanup()
 		return err
 	}
+	created, statErr := out.Stat()
+	if statErr != nil {
+		_ = out.Close()
+		_ = os.Remove(dst)
+		ReleaseTempCleanup()
+		return statErr
+	}
+	TrackPartial(dst, created)
+	ReleaseTempCleanup()
 	_, copyErr := io.Copy(out, in)
 	closeErr := out.Close()
 	if copyErr != nil || closeErr != nil {
-		_ = os.Remove(dst)
+		if sameTrackedFile(dst, created) {
+			_ = os.Remove(dst)
+		}
+		UntrackTemp(dst)
 		if copyErr != nil {
 			return copyErr
 		}
 		return closeErr
 	}
+	UntrackTemp(dst)
+	_ = os.Chmod(dst, mode)
 	_ = os.Remove(tmp)
 	return nil
 }
@@ -64,16 +102,21 @@ func publishDir(tmpDir, dst string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	HoldTempCleanup()
 	if err := os.Mkdir(dst, privateDirMode); err != nil {
+		ReleaseTempCleanup()
 		return err
 	}
-	TrackTemp(dst)
+	TrackReservation(dst, nil)
 	reserved, err := os.Lstat(dst)
 	if err != nil {
 		_ = os.Remove(dst)
 		UntrackTemp(dst)
+		ReleaseTempCleanup()
 		return err
 	}
+	TrackReservation(dst, reserved)
+	ReleaseTempCleanup()
 	if err := os.Rename(tmpDir, dst); err == nil {
 		UntrackTemp(dst)
 		return nil
