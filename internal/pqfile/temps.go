@@ -10,6 +10,7 @@ type trackedPath struct {
 	reservation bool
 	partial     bool
 	info        os.FileInfo
+	file        *os.File
 }
 
 var (
@@ -43,13 +44,14 @@ func TrackReservation(path string, info os.FileInfo) {
 }
 
 // TrackPartial records a destination created by the no-hard-link fallback.
-// Cleanup removes it only if it is still that same file.
-func TrackPartial(path string, info os.FileInfo) {
+// The open file is kept so cleanup can confirm the path still names that file
+// even if the filesystem reused its identifier after a replacement.
+func TrackPartial(path string, file *os.File, info os.FileInfo) {
 	if path == "" {
 		return
 	}
 	tempMu.Lock()
-	tempPaths[path] = trackedPath{partial: true, info: info}
+	tempPaths[path] = trackedPath{partial: true, info: info, file: file}
 	tempMu.Unlock()
 }
 
@@ -103,7 +105,7 @@ func CleanupTemps() {
 				_ = os.Remove(p)
 			}
 		case tracked.partial:
-			if tracked.info != nil && sameTrackedFile(p, tracked.info) {
+			if samePartial(p, tracked) {
 				_ = os.Remove(p)
 			}
 		default:
@@ -119,6 +121,26 @@ func emptyDir(path string) bool {
 	}
 	entries, err := os.ReadDir(path)
 	return err == nil && len(entries) == 0
+}
+
+func samePartial(path string, tracked trackedPath) bool {
+	if tracked.file != nil {
+		created, err := tracked.file.Stat()
+		if err != nil {
+			return false
+		}
+		return sameTrackedFile(path, created)
+	}
+	if tracked.info == nil {
+		return false
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !sameTrackedFile(path, tracked.info) {
+		return false
+	}
+	// A closed handle can let Windows reuse the file identifier. Size and
+	// modification time distinguish a later replacement.
+	return info.Size() == tracked.info.Size() && info.ModTime().Equal(tracked.info.ModTime())
 }
 
 func sameTrackedFile(path string, created os.FileInfo) bool {

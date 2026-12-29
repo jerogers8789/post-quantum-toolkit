@@ -75,12 +75,13 @@ func publishExclusiveCopy(tmp, dst string, mode os.FileMode) error {
 		ReleaseTempCleanup()
 		return statErr
 	}
-	TrackPartial(dst, created)
+	TrackPartial(dst, out, created)
 	ReleaseTempCleanup()
 	_, copyErr := io.Copy(out, in)
+	stillOurs := sameTrackedFile(dst, created)
 	closeErr := out.Close()
 	if copyErr != nil || closeErr != nil {
-		if sameTrackedFile(dst, created) {
+		if stillOurs {
 			_ = os.Remove(dst)
 		}
 		UntrackTemp(dst)
