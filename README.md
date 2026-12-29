@@ -38,12 +38,12 @@ On Windows, build `pqfile.exe` and run `.\pqfile.exe` in place of `./pqfile`.
 git clone https://github.com/jerogers8789/post-quantum-toolkit.git
 cd post-quantum-toolkit
 go build -o pqfile ./cmd/pqfile
-mkdir -p docs/sub
-printf 'post-quantum notes\n' > docs/notes.txt
-printf 'folder item\n' > docs/sub/item.txt
+mkdir -p demo/sub
+printf 'post-quantum notes\n' > demo/notes.txt
+printf 'folder item\n' > demo/sub/item.txt
 ./pqfile genkey example-keypair.json
 ./pqfile pubkey example-keypair.json example-public.json
-./pqfile encrypt example-public.json docs/notes.txt notes.pqf
+./pqfile encrypt example-public.json demo/notes.txt notes.pqf
 ./pqfile decrypt example-keypair.json notes.pqf notes.out
 ```
 
@@ -107,19 +107,20 @@ Run `pqfile help` or `pqfile help <command>` for the full text.
 The sample session below uses these exact files:
 
 ```bash
-mkdir -p docs/sub
-printf 'post-quantum notes\n' > docs/notes.txt
-printf 'folder item\n' > docs/sub/item.txt
+mkdir -p demo/sub
+printf 'post-quantum notes\n' > demo/notes.txt
+printf 'folder item\n' > demo/sub/item.txt
 ./pqfile genkey example-keypair.json
 ./pqfile pubkey example-keypair.json example-public.json
-./pqfile encrypt example-public.json docs/notes.txt notes.pqf
+./pqfile encrypt example-public.json demo/notes.txt notes.pqf
 ./pqfile decrypt example-keypair.json notes.pqf notes.out
-./pqfile encrypt-dir example-public.json docs docs.pqf
-./pqfile decrypt-dir example-keypair.json docs.pqf restored
+./pqfile encrypt-dir example-public.json demo demo.pqf
+./pqfile decrypt-dir example-keypair.json demo.pqf restored
 ```
 
-`docs/notes.txt` is `post-quantum notes` plus a trailing newline (19 bytes).
-`docs/sub/item.txt` is `folder item` plus a trailing newline (12 bytes).
+`demo/notes.txt` is `post-quantum notes` plus a trailing newline (19 bytes).
+`demo/sub/item.txt` is `folder item` plus a trailing newline (12 bytes).
+The commands create `demo/` so a fresh clone does not encrypt the repository's `docs/` folder.
 
 `genkey` refuses to overwrite an existing keypair, because losing a keypair makes
 every file encrypted to it unrecoverable. Encrypt, decrypt, and `pubkey` refuse to
@@ -141,16 +142,16 @@ Keypair written to example-keypair.json (public key 1184 bytes, secret key 64-by
 $ ./pqfile pubkey example-keypair.json example-public.json
 Public key written to example-public.json (1184 bytes)
 
-$ ./pqfile encrypt example-public.json docs/notes.txt notes.pqf
+$ ./pqfile encrypt example-public.json demo/notes.txt notes.pqf
 Encrypted 19 bytes -> 1204 bytes in notes.pqf
 
 $ ./pqfile decrypt example-keypair.json notes.pqf notes.out
 Decrypted 1204 bytes -> 19 bytes in notes.out
 
-$ ./pqfile encrypt-dir example-public.json docs docs.pqf
-Encrypted directory docs -> 4769 bytes in docs.pqf
+$ ./pqfile encrypt-dir example-public.json demo demo.pqf
+Encrypted directory demo -> 4769 bytes in demo.pqf
 
-$ ./pqfile decrypt-dir example-keypair.json docs.pqf restored
+$ ./pqfile decrypt-dir example-keypair.json demo.pqf restored
 Decrypted 4769 bytes -> 2 files in restored
 ```
 
@@ -261,6 +262,7 @@ are dropped.
 - An interrupt can leave a temp file beside the destination. The CLI removes
   tracked temp files on SIGINT, SIGTERM, and SIGHUP when it can. A SIGHUP that
   was already ignored, as under `nohup`, is left ignored. SIGKILL cannot be handled.
+- On Windows, an interrupt can leave a partial output file, but the original input is never touched.
 - PQF1 decryption still reads the whole legacy file into memory. New files are PQF3.
 - The audit scripts report versions and configuration. They do not change a host,
   and a PASS is not a substitute for verifying a live handshake.
