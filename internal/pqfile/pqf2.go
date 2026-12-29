@@ -16,9 +16,8 @@ const (
 	maxChunkSize    = 64 << 20
 )
 
-// EncryptStream writes src to dst in the PQF2 streaming format.
-// Memory use stays constant because the payload is sealed in 1 MiB chunks.
-func EncryptStream(ek *mlkem.EncapsulationKey768, src io.Reader, dst io.Writer) error {
+// encryptStreamPQF2 writes src to dst in the legacy PQF2 streaming format.
+func encryptStreamPQF2(ek *mlkem.EncapsulationKey768, src io.Reader, dst io.Writer) error {
 	if ek == nil {
 		return fmt.Errorf("missing encapsulation key")
 	}
@@ -113,11 +112,8 @@ func writePQF2Header(w *bufio.Writer, kemCT, wIV, wTag, wCT []byte) error {
 	return err
 }
 
-// DecryptStream reads a PQF2 stream from src and writes plaintext to dst.
-// Callers should write to a temp file and move it into place only after
-// DecryptStream returns nil, so a failed authentication never leaves
-// partial plaintext at the destination.
-func DecryptStream(dk *mlkem.DecapsulationKey768, src io.Reader, dst io.Writer) error {
+// decryptStreamPQF2 reads a legacy PQF2 stream from src and writes plaintext to dst.
+func decryptStreamPQF2(dk *mlkem.DecapsulationKey768, src io.Reader, dst io.Writer) error {
 	if dk == nil {
 		return fmt.Errorf("missing decapsulation key")
 	}

@@ -6,8 +6,13 @@
 
 # Key material and encrypted output
 *keypair*.json
+*key*.json
 *.pqf
-*.pqf.tmp
+
+# Temp files written beside destinations or during pack/decrypt
+.*.tmp-*
+.pqfile-*
+*.tmp
 
 # Local test leftovers
 /tmp/

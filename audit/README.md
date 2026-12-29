@@ -31,7 +31,7 @@ Same check, plus a live TLS test to `example.com:443` to see whether `X25519MLKE
 ```bash
 sudo ./pqc-audit.sh            # also reads /etc/ssh/sshd_config
 ```
-Same check as root, so it can read `/etc/ssh/sshd_config`. Since 1.1.0, commented-out lines are ignored and `sshd_config.d` drop-in files are read too.
+Same check as root, so `sshd -T` can report the effective `KexAlgorithms` list. OpenSSH 10+ enables `mlkem768x25519-sha256` by default.
 
 ## Windows (PowerShell)
 
@@ -57,7 +57,7 @@ Run PowerShell as Administrator to get the BitLocker status.
 ## What it checks
 
 1. OpenSSH 9.9+ (10.x preferred) and `mlkem768x25519-sha256` offered
-2. `sshd_config` prefers the hybrid key exchange
+2. The effective sshd `KexAlgorithms` list includes the hybrid key exchange
 3. OpenSSL 3.5+ and the `X25519MLKEM768` TLS group available
 4. A live host actually negotiates `X25519MLKEM768` (when you pass one)
 5. Disk encryption: LUKS on Linux, BitLocker on Windows

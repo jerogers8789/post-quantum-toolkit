@@ -91,8 +91,16 @@ func TestUnpackRejectsAbsoluteAndEscapingSymlinks(t *testing.T) {
 		if err := tw.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := UnpackDir(bytes.NewReader(buf.Bytes()), t.TempDir()); err == nil {
-			t.Fatalf("expected rejection of symlink target %q", target)
+		dst := t.TempDir()
+		n, err := UnpackDir(bytes.NewReader(buf.Bytes()), dst)
+		if err != nil {
+			t.Fatalf("unsafe symlink %q should be skipped, got %v", target, err)
+		}
+		if n != 0 {
+			t.Fatalf("unsafe symlink %q was restored", target)
+		}
+		if _, err := os.Lstat(filepath.Join(dst, "link")); !os.IsNotExist(err) {
+			t.Fatalf("unsafe symlink %q was created", target)
 		}
 	}
 }
@@ -108,11 +116,11 @@ func TestDirEncryptDecrypt(t *testing.T) {
 	}
 	work := t.TempDir()
 	pqf := filepath.Join(work, "folder.pqf")
-	if _, err := EncryptDir(dk.EncapsulationKey(), src, pqf); err != nil {
+	if _, err := EncryptDir(dk.EncapsulationKey(), src, pqf, false, ""); err != nil {
 		t.Fatal(err)
 	}
 	out := filepath.Join(work, "restored")
-	_, n, err := DecryptDir(dk, pqf, out)
+	_, n, err := DecryptDir(dk, pqf, out, false, "")
 	if err != nil {
 		t.Fatal(err)
 	}

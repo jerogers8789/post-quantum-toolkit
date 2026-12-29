@@ -3,6 +3,7 @@ package pqfile
 import (
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
 	"fmt"
@@ -14,13 +15,22 @@ const (
 	gcmTagSize = 16
 )
 
-// WrapKey derives the AES-256 key that wraps a data key from an ML-KEM shared secret.
+// WrapKey derives the legacy AES-256 wrap key used by PQF1 and PQF2.
 func WrapKey(sharedSecret []byte) []byte {
 	sum := sha256.Sum256(sharedSecret)
 	return sum[:]
 }
 
+// WrapKeyV3 derives the PQF3 wrap key with HKDF-SHA256 and a purpose label.
+func WrapKeyV3(sharedSecret []byte) ([]byte, error) {
+	return hkdf.Key(sha256.New, sharedSecret, nil, "post-quantum-toolkit/PQF3/wrap", aesKeySize)
+}
+
 func aesGCMEncrypt(key, plaintext []byte) (iv, ciphertext, tag []byte, err error) {
+	return aesGCMEncryptAAD(key, plaintext, nil)
+}
+
+func aesGCMEncryptAAD(key, plaintext, aad []byte) (iv, ciphertext, tag []byte, err error) {
 	gcm, err := newGCM(key)
 	if err != nil {
 		return nil, nil, nil, err
@@ -29,11 +39,15 @@ func aesGCMEncrypt(key, plaintext []byte) (iv, ciphertext, tag []byte, err error
 	if _, err := rand.Read(iv); err != nil {
 		return nil, nil, nil, err
 	}
-	sealed := gcm.Seal(nil, iv, plaintext, nil)
+	sealed := gcm.Seal(nil, iv, plaintext, aad)
 	return iv, sealed[:len(sealed)-gcmTagSize], sealed[len(sealed)-gcmTagSize:], nil
 }
 
 func aesGCMDecrypt(key, iv, tag, ciphertext []byte) ([]byte, error) {
+	return aesGCMDecryptAAD(key, iv, tag, ciphertext, nil)
+}
+
+func aesGCMDecryptAAD(key, iv, tag, ciphertext, aad []byte) ([]byte, error) {
 	gcm, err := newGCM(key)
 	if err != nil {
 		return nil, err
@@ -47,7 +61,7 @@ func aesGCMDecrypt(key, iv, tag, ciphertext []byte) ([]byte, error) {
 	sealed := make([]byte, 0, len(ciphertext)+len(tag))
 	sealed = append(sealed, ciphertext...)
 	sealed = append(sealed, tag...)
-	return gcm.Open(nil, iv, sealed, nil)
+	return gcm.Open(nil, iv, sealed, aad)
 }
 
 func newGCM(key []byte) (cipher.AEAD, error) {

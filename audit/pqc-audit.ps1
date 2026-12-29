@@ -1,8 +1,7 @@
 # pqc-audit.ps1 — Post-quantum readiness check for a Windows server.
 #
 # Read-only: it checks versions and config, it changes nothing.
-# Run it in PowerShell on each Windows server, from the checklist
-# in the Post-Quantum Encryption Guide (Phase 1: servers in transit).
+# Run it in PowerShell on each Windows server, from docs/server-checklist.md.
 #
 #   .\pqc-audit.ps1                 # SSH, TLS stack, BitLocker
 #   .\pqc-audit.ps1 example.com     # also test TLS to example.com:443
@@ -35,11 +34,13 @@ function Invoke-OpenSslSClient([string]$Target) {
     $proc = [System.Diagnostics.Process]::Start($psi)
     $proc.StandardInput.Close()
     $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
     if (-not $proc.WaitForExit(10000)) {
         try { $proc.Kill() } catch { }
         return ''
     }
-    return $outTask.Result
+    $null = $errTask.Result
+    return ($outTask.Result + "`n" + $errTask.Result)
 }
 
 $script:Pass = 0; $script:Warn = 0; $script:Fail = 0
@@ -75,13 +76,25 @@ if ($ssh) {
 }
 
 Write-Host ""
-Write-Host "3. SSH server config — C:\ProgramData\ssh\sshd_config"
-$sshdConfig = "C:\ProgramData\ssh\sshd_config"
-if (Test-Path $sshdConfig) {
-    $cfg = (Get-Content $sshdConfig -ErrorAction SilentlyContinue | ForEach-Object { ($_ -split '#', 2)[0] }) -join "`n"
-    if ($cfg -match 'mlkem768x25519-sha256') { Ok "sshd_config enables mlkem768x25519-sha256" }
-    else { Warn "sshd_config does not mention mlkem768x25519-sha256 — add KexAlgorithms mlkem768x25519-sha256,... and restart sshd" }
-} else { Warn "sshd_config not found — OpenSSH server may not be installed on this host" }
+Write-Host "3. SSH server config — effective KexAlgorithms"
+$sshd = Get-Command sshd -ErrorAction SilentlyContinue
+$effective = $null
+if ($sshd) {
+    $dump = (& sshd -T 2>$null | Out-String)
+    if ($dump -match '(?im)^kexalgorithms\s+(\S+)') { $effective = $Matches[1] }
+}
+if ($effective) {
+    Info "sshd -T kexalgorithms $effective"
+    if ($effective -split ',' -contains 'mlkem768x25519-sha256') { Ok "effective sshd config offers mlkem768x25519-sha256" }
+    else { Warn "effective sshd config does not offer mlkem768x25519-sha256" }
+} else {
+    $sshV = if ($ssh) { (& ssh -V 2>&1 | Out-String) } else { '' }
+    if ($sshV -match 'OpenSSH_([0-9]+\.[0-9]+)' -and (Test-VersionAtLeast $Matches[1] "10.0")) {
+        Ok "OpenSSH $($Matches[1]) enables mlkem768x25519-sha256 by default (sshd -T was not available)"
+    } else {
+        Warn "could not read effective sshd config (run sshd -T as Administrator)"
+    }
+}
 
 Write-Host ""
 Write-Host "4. TLS stack — want OpenSSL 3.5+ for X25519MLKEM768"
@@ -104,6 +117,9 @@ Write-Host "5. TLS to a live host — want X25519MLKEM768 negotiated"
 if ($HostName) {
     if ($openssl) {
         $tlsOut = Invoke-OpenSslSClient $HostName
+        if ($tlsOut -match '(?m)^Verify return code:\s*(.+)$' -and $Matches[1] -notmatch '^0 ') {
+            Warn "$HostName TLS identity check failed ($($Matches[1].Trim()))"
+        }
         $neg = ''
         if ($tlsOut -match '(?m)^Negotiated TLS1\.3 group:\s*(.+)$') { $neg = $Matches[1].Trim() }
         elseif ($tlsOut -match '(?m)^Server Temp Key:\s*([^,\r\n]+)') { $neg = $Matches[1].Trim() }
@@ -127,7 +143,7 @@ try {
 Write-Host ""
 Write-Host "7. pqfile tool — for external / USB drives"
 if ((Get-Command pqfile -ErrorAction SilentlyContinue) -or (Test-Path .\pqfile.exe)) { Ok "pqfile is available" }
-else { Warn "pqfile not found here — build pqfile.exe from the pqfile/ folder in this repo when you need to encrypt external drives" }
+else { Warn "pqfile not found here — build it with: go build -o pqfile.exe ./cmd/pqfile" }
 
 Write-Host ""
 Write-Host "Summary: $($script:Pass) passed, $($script:Warn) warnings, $($script:Fail) failed"

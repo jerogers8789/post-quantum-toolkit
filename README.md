@@ -31,12 +31,13 @@ wrapped. That is where ML-KEM belongs.
 ## Features
 
 - ML-KEM-768 + AES-256-GCM envelope encryption using only the Go standard library
-- Streaming PQF2 format (1 MiB chunks) so large files and folders are not loaded into memory
-- Decrypts both PQF2 and legacy PQF1 files
-- Directory packing that preserves relative paths, file modes, and modification times
-- Safe unpacking: path escape, absolute symlink targets, and writes through a symlink are rejected
-- `genkey` refuses to overwrite an existing keypair unless `--force` is given
-- Keypair files and decrypted output are written owner-only (`0600`)
+- Streaming PQF3 format (1 MiB chunks) so large files and folders are not loaded into memory
+- Decrypts PQF3, PQF2, and legacy PQF1 files
+- Directory packing that preserves relative paths in the archive
+- Safe unpacking with a root-confined filesystem; unsafe symlink targets are skipped
+- Output files and directories are not overwritten unless `--force` is given
+- `pubkey` exports a public-only key file for encryption
+- On Unix, keypair files are `0600` and restored folders are `0700` / files `0600`
 - Read-only Linux and Windows audit scripts for SSH, TLS, and disk encryption
 - Server checklist for hybrid SSH, TLS, and full-disk encryption
 
@@ -76,6 +77,7 @@ Usage:
 
 Commands:
   genkey       Generate an ML-KEM-768 keypair
+  pubkey       Export the public half of a keypair
   encrypt      Encrypt a single file to a .pqf envelope
   decrypt      Decrypt a .pqf file
   encrypt-dir  Pack a directory and encrypt it
@@ -91,34 +93,39 @@ Create a keypair once, store the file offline, then encrypt and decrypt:
 
 ```bash
 ./pqfile genkey example-keypair.json
-./pqfile encrypt example-keypair.json notes.txt notes.pqf
+./pqfile pubkey example-keypair.json example-public.json
+./pqfile encrypt example-public.json notes.txt notes.pqf
 ./pqfile decrypt example-keypair.json notes.pqf notes.out
-./pqfile encrypt-dir example-keypair.json ./docs docs.pqf
+./pqfile encrypt-dir example-public.json ./docs docs.pqf
 ./pqfile decrypt-dir example-keypair.json docs.pqf ./docs-restored
 ```
 
 `genkey` refuses to overwrite an existing keypair, because losing a keypair makes
-every file encrypted to it unrecoverable. Use `--force` only when the old keypair
-is no longer needed.
+every file encrypted to it unrecoverable. Encrypt, decrypt, and `pubkey` also
+refuse to overwrite an existing output unless `--force` is given. The output path
+cannot be the input file or the key file.
 
 ### Sample output
 
-The following is real output from a local run of `pqfile 1.2.0`:
+The following is real output from a local run of `pqfile 1.3.0`:
 
 ```text
 $ ./pqfile version
-pqfile 1.2.0
+pqfile 1.3.0
 
 $ ./pqfile genkey example-keypair.json
 Keypair written to example-keypair.json (public key 1184 bytes, secret key 64-byte seed)
 
-$ ./pqfile encrypt example-keypair.json docs/notes.txt notes.pqf
+$ ./pqfile pubkey example-keypair.json example-public.json
+Public key written to example-public.json (1184 bytes)
+
+$ ./pqfile encrypt example-public.json docs/notes.txt notes.pqf
 Encrypted 36 bytes -> 1221 bytes in notes.pqf
 
 $ ./pqfile decrypt example-keypair.json notes.pqf notes.out
 Decrypted 1221 bytes -> 36 bytes in notes.out
 
-$ ./pqfile encrypt-dir example-keypair.json docs docs.pqf
+$ ./pqfile encrypt-dir example-public.json docs docs.pqf
 Encrypted directory docs -> 4769 bytes in docs.pqf
 
 $ ./pqfile decrypt-dir example-keypair.json docs.pqf restored
@@ -157,24 +164,27 @@ Envelope encryption works like this:
 1. Generate a fresh random 32-byte data key for each file or folder archive.
 2. Encrypt the payload with AES-256-GCM under that data key.
 3. Encapsulate a shared secret to the recipient's ML-KEM-768 public key.
-4. Derive a wrap key with SHA-256 and encrypt the data key under that wrap key.
+4. Derive a wrap key with HKDF-SHA256 and a PQF3 purpose label, then encrypt the
+   data key under that wrap key. The wrap ciphertext is authenticated against the
+   PQF3 magic and KEM ciphertext.
 5. Write the KEM ciphertext, wrapped data key, and payload ciphertext to a `.pqf` file.
 
 Only the holder of the ML-KEM secret seed can unwrap the data key. The public key
-alone is enough to encrypt.
+alone is enough to encrypt; export it with `pqfile pubkey`.
 
-PQF2 layout:
+PQF3 layout:
 
 ```text
-"PQF2" | kem_ct_len(4 BE) | kem_ct | wrapped_len(4 BE)
+"PQF3" | kem_ct_len(4 BE) | kem_ct | wrapped_len(4 BE)
 | wrapped_iv(12) | wrapped_tag(16) | wrapped_ct
 | chunk_size(4 BE)
 | chunks: last_flag(1) | ct_len(4 BE) | ciphertext | tag(16)
 ```
 
 Each chunk is sealed with nonce `0x00000000 | counter(8 BE)` and additional data
-`"PQF2" | counter(8 BE) | last_flag`. Reordered, dropped, duplicated, or truncated
-chunks fail authentication.
+made from the SHA-256 of the header, the counter, and the last-chunk flag.
+Reordered, dropped, duplicated, or truncated chunks fail authentication.
+PQF1 and PQF2 files still decrypt; new files are written as PQF3.
 
 Folder encryption packs the directory into a tar archive first, then encrypts that
 archive as one envelope. One `.pqf` file is easy to copy and restore; the trade-off
@@ -184,11 +194,20 @@ is that the whole folder is decrypted together.
 
 - Demonstration software. It has not had an independent cryptographic review.
 - The file format is ML-KEM-only, not a hybrid of classical and post-quantum wrapping.
+- There are no sender signatures. Anyone with the public key can create a `.pqf`
+  file that the secret-key holder will decrypt.
 - Keypair files store the raw ML-KEM seed. Anyone who can read the file can decrypt
   every `.pqf` written to that keypair.
+- On Unix, a keypair file that is group- or world-readable is rejected. Windows
+  does not enforce Unix `0600` mode bits; protect key files with NTFS ACLs.
+- Restored folders use owner-only permissions on Unix (`0700` directories, `0600`
+  files). Original archive modes are not restored.
 - Folder archives must be decrypted as a whole to recover one file inside them.
 - Device nodes, FIFOs, and other special files are skipped when packing a directory.
-- PQF1 decryption still reads the whole legacy file into memory. New files are PQF2.
+- Absolute or escaping symlink targets are skipped with a warning.
+- An interrupt can leave a temp file beside the destination. The CLI removes
+  tracked temp files on SIGINT and SIGTERM when it can.
+- PQF1 decryption still reads the whole legacy file into memory. New files are PQF3.
 - The audit scripts report versions and configuration. They do not change a host,
   and a PASS is not a substitute for verifying a live handshake.
 - This toolkit does not replace LUKS2, BitLocker, SSH, or TLS. Enable hybrid

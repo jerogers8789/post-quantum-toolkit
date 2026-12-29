@@ -96,8 +96,9 @@ Target: `X25519MLKEM768` negotiated where both ends support it.
       `systemd-cryptenroll --tpm2-device=auto --tpm2-pcrs=0+7 /dev/<disk>`
 - [ ] Windows: BitLocker, AES-256-XTS, TPM + PIN.
       Store the recovery key separately from the machine.
-- [ ] External / USB drives: do not rely on the OS alone. Encrypt the files with `pqfile`
-      so the drive is protected on Linux and Windows.
+- [ ] External / USB drives: use the operating system's encrypted-volume tools
+      (for example LUKS or BitLocker To Go). `pqfile` is demonstration software
+      and is not a substitute for those tools.
 - [ ] Record which disk, which key, and where the recovery key lives.
       A disk you cannot unlock is a data-loss event, not a security win.
 
@@ -107,7 +108,8 @@ Target: `X25519MLKEM768` negotiated where both ends support it.
 go build -o pqfile ./cmd/pqfile
 ./pqfile version
 ./pqfile genkey example-keypair.json
-./pqfile encrypt example-keypair.json backup.tar backup.tar.pqf
+./pqfile pubkey example-keypair.json example-public.json
+./pqfile encrypt example-public.json backup.tar backup.tar.pqf
 ./pqfile decrypt example-keypair.json backup.tar.pqf backup.tar
 ```
 

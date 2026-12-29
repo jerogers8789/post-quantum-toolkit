@@ -72,8 +72,8 @@ func TestPQF2StreamRoundTrip(t *testing.T) {
 		if err := EncryptStream(dk.EncapsulationKey(), bytes.NewReader(plain), &enc); err != nil {
 			t.Fatalf("case %d encrypt: %v", i, err)
 		}
-		if enc.Len() < 4 || enc.String()[:4] != "PQF2" {
-			t.Fatalf("case %d: missing PQF2 magic", i)
+		if enc.Len() < 4 || enc.String()[:4] != "PQF3" {
+			t.Fatalf("case %d: missing PQF3 magic", i)
 		}
 		var dec bytes.Buffer
 		if err := DecryptStream(dk, bytes.NewReader(enc.Bytes()), &dec); err != nil {
@@ -82,6 +82,37 @@ func TestPQF2StreamRoundTrip(t *testing.T) {
 		if !bytes.Equal(dec.Bytes(), plain) {
 			t.Fatalf("case %d: round trip mismatch (got %d bytes, want %d)", i, dec.Len(), len(plain))
 		}
+	}
+}
+
+func TestPQF2CompatDecrypt(t *testing.T) {
+	dk, err := GenerateKeypair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain := bytes.Repeat([]byte("legacy-pqf2"), 2000)
+	var enc bytes.Buffer
+	if err := EncryptStreamPQF2(dk.EncapsulationKey(), bytes.NewReader(plain), &enc); err != nil {
+		t.Fatal(err)
+	}
+	if enc.String()[:4] != "PQF2" {
+		t.Fatalf("magic %q, want PQF2", enc.String()[:4])
+	}
+	dir := t.TempDir()
+	src := filepath.Join(dir, "legacy.pqf")
+	if err := os.WriteFile(src, enc.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := filepath.Join(dir, "legacy.out")
+	if _, _, err := DecryptFile(dk, src, out, false, ""); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, plain) {
+		t.Fatal("PQF2 compatibility decrypt mismatch")
 	}
 }
 
@@ -130,18 +161,18 @@ func TestFileEncryptDecryptAndPQF1Compat(t *testing.T) {
 		t.Fatal(err)
 	}
 	pqf := filepath.Join(dir, "plain.pqf")
-	if _, _, err := EncryptFile(dk.EncapsulationKey(), src, pqf); err != nil {
+	if _, _, err := EncryptFile(dk.EncapsulationKey(), src, pqf, false, keyPath); err != nil {
 		t.Fatal(err)
 	}
 	magic, err := FileMagic(pqf)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if magic != "PQF2" {
-		t.Fatalf("magic %q, want PQF2", magic)
+	if magic != "PQF3" {
+		t.Fatalf("magic %q, want PQF3", magic)
 	}
 	out := filepath.Join(dir, "plain.out")
-	if _, _, err := DecryptFile(dk, pqf, out); err != nil {
+	if _, _, err := DecryptFile(dk, pqf, out, false, keyPath); err != nil {
 		t.Fatal(err)
 	}
 	got, err := os.ReadFile(out)
@@ -155,7 +186,7 @@ func TestFileEncryptDecryptAndPQF1Compat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if info.Mode().Perm() != 0o600 && filepath.Separator == '/' {
 		t.Fatalf("decrypted mode %o, want 0600", info.Mode().Perm())
 	}
 
@@ -168,7 +199,7 @@ func TestFileEncryptDecryptAndPQF1Compat(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacyOut := filepath.Join(dir, "legacy.out")
-	if _, _, err := DecryptFile(dk, legacy, legacyOut); err != nil {
+	if _, _, err := DecryptFile(dk, legacy, legacyOut, false, keyPath); err != nil {
 		t.Fatal(err)
 	}
 	got, err = os.ReadFile(legacyOut)
@@ -195,14 +226,14 @@ func TestDecryptFileLeavesDestinationOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	pqf := filepath.Join(dir, "plain.pqf")
-	if _, _, err := EncryptFile(dk.EncapsulationKey(), src, pqf); err != nil {
+	if _, _, err := EncryptFile(dk.EncapsulationKey(), src, pqf, false, ""); err != nil {
 		t.Fatal(err)
 	}
 	dst := filepath.Join(dir, "plain.out")
 	if err := os.WriteFile(dst, []byte("original"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := DecryptFile(other, pqf, dst); err == nil {
+	if _, _, err := DecryptFile(other, pqf, dst, true, ""); err == nil {
 		t.Fatal("expected decrypt failure")
 	}
 	got, err := os.ReadFile(dst)

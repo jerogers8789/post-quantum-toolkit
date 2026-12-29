@@ -2,8 +2,7 @@
 # pqc-audit.sh — Post-quantum readiness check for a Linux server.
 #
 # Read-only: it checks versions and config, it changes nothing.
-# Run it on each server, straight from the checklist in the
-# Post-Quantum Encryption Guide (Phase 1: servers in transit).
+# Run it on each server, straight from docs/server-checklist.md.
 #
 #   ./pqc-audit.sh                 # SSH, TLS stack, disk
 #   ./pqc-audit.sh example.com     # also test TLS to example.com:443
@@ -63,16 +62,30 @@ if command -v ssh >/dev/null 2>&1; then
 fi
 
 echo
-echo "3. SSH server config — /etc/ssh/sshd_config"
-if [ -r /etc/ssh/sshd_config ]; then
-    # Ignore commented-out lines, and also look in sshd_config.d includes.
-    if cat /etc/ssh/sshd_config /etc/ssh/sshd_config.d/*.conf 2>/dev/null | sed 's/#.*$//' | grep -q 'mlkem768x25519-sha256'; then
-        ok "sshd_config enables mlkem768x25519-sha256"
-    else
-        warn "sshd_config does not mention mlkem768x25519-sha256 — add KexAlgorithms mlkem768x25519-sha256,... and restart sshd"
-    fi
+echo "3. SSH server config — effective KexAlgorithms"
+SSH_NUM_FOR_DEFAULT="${SSH_NUM:-}"
+EFFECTIVE_KEX=""
+if command -v sshd >/dev/null 2>&1; then
+    EFFECTIVE_KEX="$(sshd -T 2>/dev/null | awk 'tolower($1)=="kexalgorithms"{print $2; exit}')"
+fi
+if [ -n "$EFFECTIVE_KEX" ]; then
+    info "sshd -T kexalgorithms $EFFECTIVE_KEX"
+    case ",$EFFECTIVE_KEX," in
+        *,mlkem768x25519-sha256,*)
+            ok "effective sshd config offers mlkem768x25519-sha256"
+            ;;
+        *)
+            if [ -n "$SSH_NUM_FOR_DEFAULT" ] && version_ge "$SSH_NUM_FOR_DEFAULT" "10.0"; then
+                warn "OpenSSH $SSH_NUM_FOR_DEFAULT defaults to the hybrid, but sshd -T does not list mlkem768x25519-sha256"
+            else
+                warn "effective sshd config does not offer mlkem768x25519-sha256"
+            fi
+            ;;
+    esac
+elif [ -n "$SSH_NUM_FOR_DEFAULT" ] && version_ge "$SSH_NUM_FOR_DEFAULT" "10.0"; then
+    ok "OpenSSH $SSH_NUM_FOR_DEFAULT enables mlkem768x25519-sha256 by default (sshd -T was not available)"
 else
-    warn "sshd_config not readable here (run as root / sudo for this check)"
+    warn "could not read effective sshd config (run as root so sshd -T works)"
 fi
 
 echo
@@ -101,7 +114,11 @@ echo
 echo "5. TLS to a live host — want X25519MLKEM768 negotiated"
 if [ -n "$HOST" ]; then
     if command -v openssl >/dev/null 2>&1; then
-        TLS_OUT="$(printf '' | timeout 10 openssl s_client -connect "$HOST:443" -tls1_3 -groups X25519MLKEM768 2>/dev/null)"
+        TLS_OUT="$(printf '' | timeout 10 openssl s_client -connect "$HOST:443" -servername "$HOST" -verify_hostname "$HOST" -verify_return_error -tls1_3 -groups X25519MLKEM768 2>/dev/null)"
+        VERIFY_LINE="$(printf '%s\n' "$TLS_OUT" | sed -nE 's/^Verify return code:[[:space:]]*(.*)$/\1/p' | head -n1)"
+        if [ -n "$VERIFY_LINE" ] && ! printf '%s' "$VERIFY_LINE" | grep -q '^0 '; then
+            warn "$HOST TLS identity check failed ($VERIFY_LINE)"
+        fi
         # Check the negotiated-group line, not just any mention of the name
         # (the requested group can appear in output even when negotiation failed).
         NEG_GROUP="$(printf '%s\n' "$TLS_OUT" | sed -nE 's/^Negotiated TLS1\.3 group:[[:space:]]*(.*)$/\1/p' | head -n1)"
@@ -146,7 +163,7 @@ echo "7. pqfile tool — for external / USB drives"
 if command -v pqfile >/dev/null 2>&1 || [ -x ./pqfile ]; then
     ok "pqfile is available ($(command -v pqfile || echo ./pqfile))"
 else
-    warn "pqfile not found here — build it from the pqfile/ folder in this repo when you need to encrypt external drives"
+    warn "pqfile not found here — build it with: go build -o pqfile ./cmd/pqfile"
 fi
 
 echo

@@ -6,8 +6,14 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
+)
+
+const (
+	privateDirMode  = 0o700
+	privateFileMode = 0o600
 )
 
 // PackDir writes a tar archive of dir to w. Relative paths, file modes, and
@@ -72,18 +78,21 @@ func PackDir(dir string, w io.Writer) error {
 	return tw.Close()
 }
 
-// UnpackDir extracts a tar archive into outDir. Entries that would escape
-// outDir, absolute symlink targets, and writes through a symlink are rejected.
-// The returned count is the number of files and symlinks restored.
+// UnpackDir extracts a tar archive into outDir using a root-confined filesystem.
+// Restored directories are 0700 and files are 0600. Absolute symlink targets
+// are skipped with a warning. The returned count is the number of files and
+// symlinks restored.
 func UnpackDir(src io.Reader, outDir string) (int, error) {
-	tr := tar.NewReader(src)
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
+	if err := os.MkdirAll(outDir, privateDirMode); err != nil {
 		return 0, err
 	}
-	root, err := filepath.Abs(outDir)
+	root, err := os.OpenRoot(outDir)
 	if err != nil {
 		return 0, err
 	}
+	defer root.Close()
+
+	tr := tar.NewReader(src)
 	count := 0
 	for {
 		hdr, err := tr.Next()
@@ -93,23 +102,26 @@ func UnpackDir(src io.Reader, outDir string) (int, error) {
 		if err != nil {
 			return count, err
 		}
-		target, err := safeJoin(root, hdr.Name)
+		name, err := safeRootName(hdr.Name)
 		if err != nil {
 			return count, err
 		}
-		if err := checkNoSymlinkParents(root, target); err != nil {
+		if err := rejectSymlinkParents(root, name); err != nil {
 			return count, err
 		}
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, os.FileMode(hdr.Mode)); err != nil {
+			if err := mkdirAllRoot(root, name); err != nil {
 				return count, err
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			if err := mkdirAllRoot(root, path.Dir(name)); err != nil {
 				return count, err
 			}
-			f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, os.FileMode(hdr.Mode))
+			if err := removeIfSymlink(root, name); err != nil {
+				return count, err
+			}
+			f, err := root.OpenFile(name, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, privateFileMode)
 			if err != nil {
 				return count, err
 			}
@@ -117,24 +129,29 @@ func UnpackDir(src io.Reader, outDir string) (int, error) {
 				_ = f.Close()
 				return count, err
 			}
+			if err := f.Chmod(privateFileMode); err != nil {
+				_ = f.Close()
+				return count, err
+			}
 			if err := f.Close(); err != nil {
 				return count, err
 			}
-			_ = os.Chtimes(target, hdr.AccessTime, hdr.ModTime)
 			count++
 		case tar.TypeSymlink:
 			if hdr.Linkname == "" {
 				fmt.Fprintf(os.Stderr, "warning: symlink %q has no stored target; skipped\n", hdr.Name)
 				continue
 			}
-			if err := checkSymlinkTarget(root, target, hdr.Linkname); err != nil {
+			if unsafeSymlinkTarget(name, hdr.Linkname) {
+				fmt.Fprintf(os.Stderr, "warning: symlink %q has an unsafe target %q; skipped\n", hdr.Name, hdr.Linkname)
+				continue
+			}
+			if err := mkdirAllRoot(root, path.Dir(name)); err != nil {
 				return count, err
 			}
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return count, err
-			}
-			_ = os.Remove(target)
-			if err := os.Symlink(hdr.Linkname, target); err != nil {
+			_ = root.Remove(name)
+			linkPath := filepath.Join(root.Name(), filepath.FromSlash(name))
+			if err := os.Symlink(hdr.Linkname, linkPath); err != nil {
 				return count, err
 			}
 			count++
@@ -145,45 +162,73 @@ func UnpackDir(src io.Reader, outDir string) (int, error) {
 	return count, nil
 }
 
-func safeJoin(root, name string) (string, error) {
+func safeRootName(name string) (string, error) {
 	if name == "" {
 		return "", fmt.Errorf("tar entry has an empty name")
 	}
-	if filepath.IsAbs(name) || strings.HasPrefix(name, "/") || filepath.VolumeName(filepath.FromSlash(name)) != "" {
+	slash := filepath.ToSlash(name)
+	if path.IsAbs(slash) || strings.HasPrefix(slash, "/") || filepath.VolumeName(filepath.FromSlash(slash)) != "" {
 		return "", fmt.Errorf("tar entry escapes output directory: %q", name)
 	}
-	target := filepath.Join(root, filepath.FromSlash(name))
-	if !withinRoot(root, target) {
+	clean := path.Clean(slash)
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") {
 		return "", fmt.Errorf("tar entry escapes output directory: %q", name)
 	}
-	return target, nil
+	return clean, nil
 }
 
-func withinRoot(root, target string) bool {
-	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(target))
-	if err != nil {
-		return false
+func mkdirAllRoot(root *os.Root, dir string) error {
+	if dir == "." || dir == "" {
+		return nil
 	}
-	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)))
-}
-
-func checkNoSymlinkParents(root, target string) error {
-	rel, err := filepath.Rel(filepath.Clean(root), filepath.Clean(target))
-	if err != nil {
-		return err
-	}
-	parts := strings.Split(rel, string(os.PathSeparator))
-	cur := filepath.Clean(root)
-	limit := len(parts) - 1
-	if limit < 0 {
-		limit = 0
-	}
-	for _, part := range parts[:limit] {
-		if part == "." || part == "" {
+	parts := strings.Split(dir, "/")
+	cur := ""
+	for _, part := range parts {
+		if part == "" || part == "." {
 			continue
 		}
-		cur = filepath.Join(cur, part)
-		fi, err := os.Lstat(cur)
+		if cur == "" {
+			cur = part
+		} else {
+			cur += "/" + part
+		}
+		fi, err := root.Lstat(cur)
+		if err == nil {
+			if fi.Mode()&os.ModeSymlink != 0 {
+				return fmt.Errorf("tar entry would be written through symlink %q", cur)
+			}
+			if !fi.IsDir() {
+				return fmt.Errorf("%q exists and is not a directory", cur)
+			}
+			continue
+		}
+		if !os.IsNotExist(err) {
+			return err
+		}
+		if err := root.Mkdir(cur, privateDirMode); err != nil && !os.IsExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+func rejectSymlinkParents(root *os.Root, name string) error {
+	dir := path.Dir(name)
+	if dir == "." {
+		return nil
+	}
+	parts := strings.Split(dir, "/")
+	cur := ""
+	for _, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		if cur == "" {
+			cur = part
+		} else {
+			cur += "/" + part
+		}
+		fi, err := root.Lstat(cur)
 		if err != nil {
 			if os.IsNotExist(err) {
 				return nil
@@ -197,13 +242,24 @@ func checkNoSymlinkParents(root, target string) error {
 	return nil
 }
 
-func checkSymlinkTarget(root, linkPath, linkname string) error {
-	if filepath.IsAbs(linkname) || strings.HasPrefix(linkname, "/") || filepath.VolumeName(filepath.FromSlash(linkname)) != "" {
-		return fmt.Errorf("symlink %q has an absolute target %q", linkPath, linkname)
+func removeIfSymlink(root *os.Root, name string) error {
+	fi, err := root.Lstat(name)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
 	}
-	resolved := filepath.Clean(filepath.Join(filepath.Dir(linkPath), filepath.FromSlash(linkname)))
-	if !withinRoot(root, resolved) {
-		return fmt.Errorf("symlink %q points outside the output directory: %q", linkPath, linkname)
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return root.Remove(name)
 	}
 	return nil
+}
+
+func unsafeSymlinkTarget(linkName, linkname string) bool {
+	if filepath.IsAbs(linkname) || strings.HasPrefix(linkname, "/") || filepath.VolumeName(filepath.FromSlash(linkname)) != "" {
+		return true
+	}
+	resolved := path.Clean(path.Join(path.Dir(linkName), filepath.ToSlash(linkname)))
+	return resolved == ".." || strings.HasPrefix(resolved, "../")
 }

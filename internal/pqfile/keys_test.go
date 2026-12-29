@@ -59,7 +59,7 @@ func TestWriteKeypairRefusesOverwrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm() != 0o600 {
+	if info.Mode().Perm() != 0o600 && filepath.Separator == '/' {
 		t.Fatalf("keypair mode %o, want 0600", info.Mode().Perm())
 	}
 	if err := WriteKeypair(path, dk, false); err == nil {
