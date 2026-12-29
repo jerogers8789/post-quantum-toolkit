@@ -63,11 +63,15 @@ func TestCleanupKeepsReplacedPartialFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	held, err := os.Open(dst)
-	if err != nil {
-		t.Fatal(err)
+	// Keep the original inode alive on Unix so a replacement cannot reuse it.
+	// Windows cannot delete a file while a handle is open.
+	if runtime.GOOS != "windows" {
+		held, err := os.Open(dst)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer held.Close()
 	}
-	defer held.Close()
 	TrackPartial(dst, info)
 	if err := os.Remove(dst); err != nil {
 		t.Fatal(err)
