@@ -1,0 +1,14 @@
+# Binaries
+/bin/
+/pqfile
+/pqfile.exe
+*.exe
+
+# Key material and encrypted output
+*keypair*.json
+*.pqf
+*.pqf.tmp
+
+# Local test leftovers
+/tmp/
+testdata/out/

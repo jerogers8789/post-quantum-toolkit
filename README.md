@@ -1,2 +1,205 @@
-# post-quantum-toolkit
-Post-quantum cryptography toolkit (showcase, in review)
+# Post-Quantum Toolkit
+
+A Go toolkit for post-quantum file encryption and a read-only server readiness check.
+The `pqfile` command encrypts files and folders with ML-KEM-768 key wrapping and
+AES-256-GCM. Companion scripts check whether a Linux or Windows host is ready for
+hybrid post-quantum SSH and TLS.
+
+**Author:** Jeremiah Rogers, Oak Glen Tech Solutions
+
+This is demonstration software for learning and evaluation. It is not a production
+cryptosystem.
+
+## Why post-quantum matters
+
+Most public-key cryptography in use today — RSA and elliptic-curve schemes — depends
+on problems that a large enough quantum computer could solve with Shor's algorithm.
+That machine is not here yet at the scale needed to break RSA-2048. The risk that
+matters now is **harvest now, decrypt later**: an attacker records encrypted traffic
+or copies encrypted files today and decrypts them later, when the hardware catches up.
+Data that must stay secret for ten years or more is already exposed to that risk.
+
+Post-quantum algorithms use different mathematical problems that are hard for both
+classical and quantum computers. NIST standardized ML-KEM (FIPS 203) for key
+encapsulation. In practice the rollout is usually hybrid: classical and post-quantum
+together, so a connection stays safe if either half holds.
+
+AES-256 is already in good shape against Grover's algorithm, which only halves a
+256-bit key to about 128-bit strength. The weak point is how keys are agreed or
+wrapped. That is where ML-KEM belongs.
+
+## Features
+
+- ML-KEM-768 + AES-256-GCM envelope encryption using only the Go standard library
+- Streaming PQF2 format (1 MiB chunks) so large files and folders are not loaded into memory
+- Decrypts both PQF2 and legacy PQF1 files
+- Directory packing that preserves relative paths, file modes, and modification times
+- Safe unpacking: path escape, absolute symlink targets, and writes through a symlink are rejected
+- `genkey` refuses to overwrite an existing keypair unless `--force` is given
+- Keypair files and decrypted output are written owner-only (`0600`)
+- Read-only Linux and Windows audit scripts for SSH, TLS, and disk encryption
+- Server checklist for hybrid SSH, TLS, and full-disk encryption
+
+## Requirements
+
+- Go 1.24 or later (`crypto/mlkem` is in the standard library)
+- No third-party Go modules
+
+## Install and build
+
+```bash
+git clone https://github.com/jerogers8789/post-quantum-toolkit.git
+cd post-quantum-toolkit
+go build -o pqfile ./cmd/pqfile
+```
+
+Cross-compile from the same source:
+
+```bash
+GOOS=windows GOARCH=amd64 go build -o pqfile.exe ./cmd/pqfile
+GOOS=linux   GOARCH=amd64 go build -o pqfile     ./cmd/pqfile
+```
+
+Run the tests:
+
+```bash
+go test ./...
+```
+
+## Usage
+
+```text
+pqfile — post-quantum file encryptor (ML-KEM-768 + AES-256-GCM)
+
+Usage:
+  pqfile <command> [arguments]
+
+Commands:
+  genkey       Generate an ML-KEM-768 keypair
+  encrypt      Encrypt a single file to a .pqf envelope
+  decrypt      Decrypt a .pqf file
+  encrypt-dir  Pack a directory and encrypt it
+  decrypt-dir  Decrypt and unpack a directory archive
+  version      Print the pqfile version
+  help         Show help for pqfile or one command
+
+Run "pqfile help <command>" for command-specific help.
+This is demonstration software, not a production cryptosystem.
+```
+
+Create a keypair once, store the file offline, then encrypt and decrypt:
+
+```bash
+./pqfile genkey example-keypair.json
+./pqfile encrypt example-keypair.json notes.txt notes.pqf
+./pqfile decrypt example-keypair.json notes.pqf notes.out
+./pqfile encrypt-dir example-keypair.json ./docs docs.pqf
+./pqfile decrypt-dir example-keypair.json docs.pqf ./docs-restored
+```
+
+`genkey` refuses to overwrite an existing keypair, because losing a keypair makes
+every file encrypted to it unrecoverable. Use `--force` only when the old keypair
+is no longer needed.
+
+### Sample output
+
+The following is real output from a local run of `pqfile 1.2.0`:
+
+```text
+$ ./pqfile version
+pqfile 1.2.0
+
+$ ./pqfile genkey example-keypair.json
+Keypair written to example-keypair.json (public key 1184 bytes, secret key 64-byte seed)
+
+$ ./pqfile encrypt example-keypair.json docs/notes.txt notes.pqf
+Encrypted 36 bytes -> 1221 bytes in notes.pqf
+
+$ ./pqfile decrypt example-keypair.json notes.pqf notes.out
+Decrypted 1221 bytes -> 36 bytes in notes.out
+
+$ ./pqfile encrypt-dir example-keypair.json docs docs.pqf
+Encrypted directory docs -> 4769 bytes in docs.pqf
+
+$ ./pqfile decrypt-dir example-keypair.json docs.pqf restored
+Decrypted 4769 bytes -> 2 files in restored
+```
+
+The restored tree contained `restored/notes.txt` and `restored/sub/item.txt`, and
+both files matched the originals.
+
+### Audit scripts
+
+```bash
+chmod +x audit/pqc-audit.sh
+./audit/pqc-audit.sh
+./audit/pqc-audit.sh example.com
+```
+
+```powershell
+.\audit\pqc-audit.ps1
+.\audit\pqc-audit.ps1 example.com
+```
+
+See [`audit/README.md`](audit/README.md) and [`docs/server-checklist.md`](docs/server-checklist.md).
+
+## Architecture
+
+```text
+cmd/pqfile/          CLI: argument parsing, help, and command dispatch
+internal/pqfile/     Keypairs, PQF1/PQF2 envelopes, streaming I/O, tar pack/unpack
+audit/               Read-only Linux and Windows readiness scripts
+docs/                Server checklist
+```
+
+Envelope encryption works like this:
+
+1. Generate a fresh random 32-byte data key for each file or folder archive.
+2. Encrypt the payload with AES-256-GCM under that data key.
+3. Encapsulate a shared secret to the recipient's ML-KEM-768 public key.
+4. Derive a wrap key with SHA-256 and encrypt the data key under that wrap key.
+5. Write the KEM ciphertext, wrapped data key, and payload ciphertext to a `.pqf` file.
+
+Only the holder of the ML-KEM secret seed can unwrap the data key. The public key
+alone is enough to encrypt.
+
+PQF2 layout:
+
+```text
+"PQF2" | kem_ct_len(4 BE) | kem_ct | wrapped_len(4 BE)
+| wrapped_iv(12) | wrapped_tag(16) | wrapped_ct
+| chunk_size(4 BE)
+| chunks: last_flag(1) | ct_len(4 BE) | ciphertext | tag(16)
+```
+
+Each chunk is sealed with nonce `0x00000000 | counter(8 BE)` and additional data
+`"PQF2" | counter(8 BE) | last_flag`. Reordered, dropped, duplicated, or truncated
+chunks fail authentication.
+
+Folder encryption packs the directory into a tar archive first, then encrypts that
+archive as one envelope. One `.pqf` file is easy to copy and restore; the trade-off
+is that the whole folder is decrypted together.
+
+## Limitations
+
+- Demonstration software. It has not had an independent cryptographic review.
+- The file format is ML-KEM-only, not a hybrid of classical and post-quantum wrapping.
+- Keypair files store the raw ML-KEM seed. Anyone who can read the file can decrypt
+  every `.pqf` written to that keypair.
+- Folder archives must be decrypted as a whole to recover one file inside them.
+- Device nodes, FIFOs, and other special files are skipped when packing a directory.
+- PQF1 decryption still reads the whole legacy file into memory. New files are PQF2.
+- The audit scripts report versions and configuration. They do not change a host,
+  and a PASS is not a substitute for verifying a live handshake.
+- This toolkit does not replace LUKS2, BitLocker, SSH, or TLS. Enable hybrid
+  post-quantum key exchange in those tools first.
+
+## Security disclaimer
+
+Do not use this toolkit to protect production or regulated data without an
+independent cryptographic review, a tested restore, and a written key-management
+plan. Never implement ML-KEM, ML-DSA, or AES yourself from the specification; this
+code calls the Go standard library. Keep secret keys offline and never store a
+keypair next to the files it encrypts. For most systems, the first step is to
+enable hybrid post-quantum key exchange in SSH (`mlkem768x25519-sha256`) and TLS
+(`X25519MLKEM768`), not to deploy custom file encryption.
