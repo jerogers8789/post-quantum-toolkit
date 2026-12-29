@@ -43,7 +43,7 @@ wrapped. That is where ML-KEM belongs.
 
 ## Requirements
 
-- Go 1.24 or later (`crypto/mlkem` is in the standard library)
+- Go 1.26 or later (`crypto/mlkem` is in the standard library)
 - No third-party Go modules
 
 ## Install and build
@@ -154,7 +154,7 @@ See [`audit/README.md`](audit/README.md) and [`docs/server-checklist.md`](docs/s
 
 ```text
 cmd/pqfile/          CLI: argument parsing, help, and command dispatch
-internal/pqfile/     Keypairs, PQF1/PQF2 envelopes, streaming I/O, tar pack/unpack
+internal/pqfile/     Keypairs, PQF1/PQF2/PQF3 envelopes, streaming I/O, tar pack/unpack
 audit/               Read-only Linux and Windows readiness scripts
 docs/                Server checklist
 ```
@@ -203,7 +203,7 @@ is that the whole folder is decrypted together.
 - Restored folders use owner-only permissions on Unix (`0700` directories, `0600`
   files). Original archive modes are not restored.
 - Folder archives must be decrypted as a whole to recover one file inside them.
-- Device nodes, FIFOs, and other special files are skipped when packing a directory.
+- Device nodes, FIFOs, and other special files may be stored in the archive, but they are skipped when unpacking.
 - Absolute or escaping symlink targets are skipped with a warning.
 - An interrupt can leave a temp file beside the destination. The CLI removes
   tracked temp files on SIGINT and SIGTERM when it can.

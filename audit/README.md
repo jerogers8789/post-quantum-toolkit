@@ -61,7 +61,7 @@ Run PowerShell as Administrator to get the BitLocker status.
 3. OpenSSL 3.5+ and the `X25519MLKEM768` TLS group available
 4. A live host actually negotiates `X25519MLKEM768` (when you pass one)
 5. Disk encryption: LUKS on Linux, BitLocker on Windows
-6. `pqfile` available for external / USB drives
+6. `pqfile` available
 
 Exit code is 1 if anything failed, 0 otherwise, so you can run it
 across servers in a loop and spot the ones that need upgrades.

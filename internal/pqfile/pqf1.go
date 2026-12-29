@@ -10,7 +10,7 @@ const magicPQF1 = "PQF1"
 
 // EncryptPQF1 wraps plaintext in the legacy PQF1 envelope: one AES-256-GCM
 // message under a fresh data key, with that data key wrapped by ML-KEM-768.
-// New files are written as PQF2; this encoder exists so tests can still
+// New files are written as PQF3; this encoder exists so tests can still
 // produce PQF1 inputs for the compatibility path.
 func EncryptPQF1(ek *mlkem.EncapsulationKey768, plaintext []byte) ([]byte, error) {
 	if ek == nil {

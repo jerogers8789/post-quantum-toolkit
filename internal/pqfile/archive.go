@@ -150,14 +150,21 @@ func UnpackDir(src io.Reader, outDir string) (int, error) {
 				return count, err
 			}
 			_ = root.Remove(name)
-			linkPath := filepath.Join(root.Name(), filepath.FromSlash(name))
-			if err := os.Symlink(hdr.Linkname, linkPath); err != nil {
+			if err := root.Symlink(hdr.Linkname, name); err != nil {
 				return count, err
 			}
 			count++
 		default:
 			// Skip device nodes, fifos, and other special files.
 		}
+	}
+	removed, err := pruneEscapingSymlinks(outDir)
+	if err != nil {
+		return count, err
+	}
+	count -= removed
+	if count < 0 {
+		count = 0
 	}
 	return count, nil
 }
@@ -262,4 +269,54 @@ func unsafeSymlinkTarget(linkName, linkname string) bool {
 	}
 	resolved := path.Clean(path.Join(path.Dir(linkName), filepath.ToSlash(linkname)))
 	return resolved == ".." || strings.HasPrefix(resolved, "../")
+}
+
+func pruneEscapingSymlinks(outDir string) (int, error) {
+	rootAbs, err := filepath.Abs(outDir)
+	if err != nil {
+		return 0, err
+	}
+	if resolved, err := filepath.EvalSymlinks(rootAbs); err == nil {
+		rootAbs = resolved
+	}
+	removed := 0
+	err = filepath.WalkDir(outDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == outDir || d.Type()&os.ModeSymlink == 0 {
+			return nil
+		}
+		if symlinkResolvesInside(rootAbs, p) {
+			return nil
+		}
+		rel, relErr := filepath.Rel(outDir, p)
+		if relErr != nil {
+			rel = p
+		}
+		fmt.Fprintf(os.Stderr, "warning: symlink %q resolves outside the output directory; skipped\n", rel)
+		if err := os.Remove(p); err != nil {
+			return err
+		}
+		removed++
+		return nil
+	})
+	return removed, err
+}
+
+func symlinkResolvesInside(rootAbs, linkPath string) bool {
+	resolved, err := filepath.EvalSymlinks(linkPath)
+	if err == nil {
+		return samePath(rootAbs, resolved) || pathInside(rootAbs, resolved)
+	}
+	// Dangling link: resolve the target text without requiring the leaf to exist.
+	target, err := os.Readlink(linkPath)
+	if err != nil {
+		return false
+	}
+	if filepath.IsAbs(target) || strings.HasPrefix(target, "/") {
+		return false
+	}
+	joined := filepath.Clean(filepath.Join(filepath.Dir(linkPath), target))
+	return samePath(rootAbs, joined) || pathInside(rootAbs, joined)
 }

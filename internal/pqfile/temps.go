@@ -4,7 +4,6 @@ import (
 	"os"
 	"os/signal"
 	"sync"
-	"syscall"
 )
 
 var (
@@ -48,7 +47,7 @@ func CleanupTemps() {
 func InstallTempCleanup() {
 	cleanupOnce.Do(func() {
 		ch := make(chan os.Signal, 1)
-		signal.Notify(ch, os.Interrupt, syscall.SIGTERM)
+		signal.Notify(ch, interruptSignals()...)
 		go func() {
 			<-ch
 			CleanupTemps()

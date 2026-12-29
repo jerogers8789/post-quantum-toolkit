@@ -47,7 +47,7 @@ func EncryptFile(ek *mlkem.EncapsulationKey768, srcPath, dstPath string, force b
 		_ = os.Remove(tmp.Name())
 		return 0, 0, err
 	}
-	if err := finishTemp(tmp, dstPath, outputFileMode); err != nil {
+	if err := finishTemp(tmp, dstPath, outputFileMode, force); err != nil {
 		return 0, 0, err
 	}
 	in, err := os.Stat(srcPath)
@@ -78,7 +78,7 @@ func DecryptFile(dk *mlkem.DecapsulationKey768, srcPath, dstPath string, force b
 		_ = os.Remove(tmp.Name())
 		return 0, 0, err
 	}
-	if err := finishTemp(tmp, dstPath, outputFileMode); err != nil {
+	if err := finishTemp(tmp, dstPath, outputFileMode, force); err != nil {
 		return 0, 0, err
 	}
 	in, err := os.Stat(srcPath)
@@ -95,6 +95,9 @@ func DecryptFile(dk *mlkem.DecapsulationKey768, srcPath, dstPath string, force b
 // EncryptDir packs dir as a tar archive and encrypts it to dstPath as PQF3.
 func EncryptDir(ek *mlkem.EncapsulationKey768, dir, dstPath string, force bool, keyPath string) (outSize int64, err error) {
 	if err := CheckOutputPath(dstPath, force, dir, keyPath); err != nil {
+		return 0, err
+	}
+	if err := CheckOutputNotInside(dir, dstPath); err != nil {
 		return 0, err
 	}
 	info, err := os.Stat(dir)
@@ -132,7 +135,7 @@ func EncryptDir(ek *mlkem.EncapsulationKey768, dir, dstPath string, force bool, 
 		_ = os.Remove(tmp.Name())
 		return 0, packErr
 	}
-	if err := finishTemp(tmp, dstPath, outputFileMode); err != nil {
+	if err := finishTemp(tmp, dstPath, outputFileMode, force); err != nil {
 		return 0, err
 	}
 	out, err := os.Stat(dstPath)
@@ -147,6 +150,9 @@ func EncryptDir(ek *mlkem.EncapsulationKey768, dir, dstPath string, force bool, 
 // unless force is true.
 func DecryptDir(dk *mlkem.DecapsulationKey768, srcPath, outDir string, force bool, keyPath string) (inSize int64, files int, err error) {
 	if err := CheckOutputPath(outDir, force, srcPath, keyPath); err != nil {
+		return 0, 0, err
+	}
+	if err := CheckDestDoesNotContain(outDir, srcPath, keyPath); err != nil {
 		return 0, 0, err
 	}
 	parent := filepath.Dir(outDir)
@@ -172,13 +178,7 @@ func DecryptDir(dk *mlkem.DecapsulationKey768, srcPath, outDir string, force boo
 		_ = os.RemoveAll(tmpDir)
 		return 0, n, err
 	}
-	if force {
-		if err := os.RemoveAll(outDir); err != nil && !os.IsNotExist(err) {
-			_ = os.RemoveAll(tmpDir)
-			return 0, n, err
-		}
-	}
-	if err := os.Rename(tmpDir, outDir); err != nil {
+	if err := publishDir(tmpDir, outDir, force); err != nil {
 		_ = os.RemoveAll(tmpDir)
 		return 0, n, err
 	}
@@ -263,38 +263,4 @@ func decryptToWriter(dk *mlkem.DecapsulationKey768, srcPath string, dst io.Write
 	default:
 		return fmt.Errorf("not a PQF1, PQF2, or PQF3 file")
 	}
-}
-
-func tempBeside(path string) (*os.File, error) {
-	dir := filepath.Dir(path)
-	if dir == "" {
-		dir = "."
-	}
-	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return nil, err
-	}
-	if err := f.Chmod(outputFileMode); err != nil {
-		_ = f.Close()
-		_ = os.Remove(f.Name())
-		return nil, err
-	}
-	return f, nil
-}
-
-func finishTemp(tmp *os.File, dst string, mode os.FileMode) error {
-	name := tmp.Name()
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(name)
-		return err
-	}
-	if err := os.Chmod(name, mode); err != nil {
-		_ = os.Remove(name)
-		return err
-	}
-	if err := replaceFile(name, dst); err != nil {
-		_ = os.Remove(name)
-		return err
-	}
-	return nil
 }

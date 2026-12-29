@@ -26,7 +26,7 @@ if ($HostName -like '-*') {
 function Invoke-OpenSslSClient([string]$Target) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = 'openssl'
-    $psi.Arguments = "s_client -connect ${Target}:443 -tls1_3 -groups X25519MLKEM768"
+    $psi.Arguments = "s_client -connect ${Target}:443 -servername ${Target} -verify_hostname ${Target} -verify_return_error -tls1_3 -groups X25519MLKEM768"
     $psi.RedirectStandardInput = $true
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -88,12 +88,7 @@ if ($effective) {
     if ($effective -split ',' -contains 'mlkem768x25519-sha256') { Ok "effective sshd config offers mlkem768x25519-sha256" }
     else { Warn "effective sshd config does not offer mlkem768x25519-sha256" }
 } else {
-    $sshV = if ($ssh) { (& ssh -V 2>&1 | Out-String) } else { '' }
-    if ($sshV -match 'OpenSSH_([0-9]+\.[0-9]+)' -and (Test-VersionAtLeast $Matches[1] "10.0")) {
-        Ok "OpenSSH $($Matches[1]) enables mlkem768x25519-sha256 by default (sshd -T was not available)"
-    } else {
-        Warn "could not read effective sshd config (run sshd -T as Administrator)"
-    }
+    Warn "could not read effective sshd config (run sshd -T as Administrator); result is inconclusive"
 }
 
 Write-Host ""
@@ -117,14 +112,17 @@ Write-Host "5. TLS to a live host — want X25519MLKEM768 negotiated"
 if ($HostName) {
     if ($openssl) {
         $tlsOut = Invoke-OpenSslSClient $HostName
-        if ($tlsOut -match '(?m)^Verify return code:\s*(.+)$' -and $Matches[1] -notmatch '^0 ') {
-            Warn "$HostName TLS identity check failed ($($Matches[1].Trim()))"
+        $identityOk = $tlsOut -match '(?m)^Verify return code:\s*0\b'
+        if (-not $identityOk) {
+            $why = 'certificate verification failed'
+            if ($tlsOut -match '(?m)^Verify return code:\s*(.+)$') { $why = $Matches[1].Trim() }
+            Warn "$HostName TLS identity check failed ($why)"
         }
         $neg = ''
         if ($tlsOut -match '(?m)^Negotiated TLS1\.3 group:\s*(.+)$') { $neg = $Matches[1].Trim() }
         elseif ($tlsOut -match '(?m)^Server Temp Key:\s*([^,\r\n]+)') { $neg = $Matches[1].Trim() }
-        if ($neg -eq 'X25519MLKEM768') { Ok "$HostName negotiated X25519MLKEM768" }
-        else { Warn "$HostName did not negotiate X25519MLKEM768 (server may not support it yet, or needs the group enabled)" }
+        if ($identityOk -and $neg -eq 'X25519MLKEM768') { Ok "$HostName negotiated X25519MLKEM768" }
+        else { Warn "$HostName did not negotiate X25519MLKEM768 with a verified identity (server may not support it yet, or needs the group enabled)" }
     }
 } else { Info "Skipped — pass a hostname to test it, e.g. .\pqc-audit.ps1 example.com" }
 
@@ -141,7 +139,7 @@ try {
 } catch { Warn "Could not read BitLocker status (run as Administrator): $($_.Exception.Message)" }
 
 Write-Host ""
-Write-Host "7. pqfile tool — for external / USB drives"
+Write-Host "7. pqfile tool"
 if ((Get-Command pqfile -ErrorAction SilentlyContinue) -or (Test-Path .\pqfile.exe)) { Ok "pqfile is available" }
 else { Warn "pqfile not found here — build it with: go build -o pqfile.exe ./cmd/pqfile" }
 

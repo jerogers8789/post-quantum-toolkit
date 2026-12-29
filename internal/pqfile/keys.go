@@ -94,21 +94,33 @@ func writeFileAtomic(path string, data []byte, mode os.FileMode, force bool, kin
 	} else if !os.IsNotExist(err) {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(data); err != nil {
-		_ = f.Close()
-		_ = os.Remove(path)
+	name := tmp.Name()
+	TrackTemp(name)
+	defer UntrackTemp(name)
+	if err := tmp.Chmod(mode); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(name)
 		return err
 	}
-	if err := f.Chmod(mode); err != nil {
-		_ = f.Close()
-		_ = os.Remove(path)
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(name)
 		return err
 	}
-	return f.Close()
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	if err := os.Link(name, path); err != nil {
+		_ = os.Remove(name)
+		return err
+	}
+	return os.Remove(name)
 }
 
 func replaceWithTemp(path string, data []byte, mode os.FileMode) error {
@@ -134,18 +146,11 @@ func replaceWithTemp(path string, data []byte, mode os.FileMode) error {
 		_ = os.Remove(name)
 		return err
 	}
-	if err := replaceFile(name, path); err != nil {
+	if err := publishFile(name, path, true); err != nil {
 		_ = os.Remove(name)
 		return err
 	}
 	return nil
-}
-
-func replaceFile(tmp, dst string) error {
-	if runtime.GOOS == "windows" {
-		_ = os.Remove(dst)
-	}
-	return os.Rename(tmp, dst)
 }
 
 // LoadKeypair reads a keypair file. The decapsulation key is nil when the

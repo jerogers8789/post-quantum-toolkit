@@ -82,10 +82,8 @@ if [ -n "$EFFECTIVE_KEX" ]; then
             fi
             ;;
     esac
-elif [ -n "$SSH_NUM_FOR_DEFAULT" ] && version_ge "$SSH_NUM_FOR_DEFAULT" "10.0"; then
-    ok "OpenSSH $SSH_NUM_FOR_DEFAULT enables mlkem768x25519-sha256 by default (sshd -T was not available)"
 else
-    warn "could not read effective sshd config (run as root so sshd -T works)"
+    warn "could not read effective sshd config (run as root so sshd -T works); result is inconclusive"
 fi
 
 echo
@@ -114,10 +112,14 @@ echo
 echo "5. TLS to a live host — want X25519MLKEM768 negotiated"
 if [ -n "$HOST" ]; then
     if command -v openssl >/dev/null 2>&1; then
-        TLS_OUT="$(printf '' | timeout 10 openssl s_client -connect "$HOST:443" -servername "$HOST" -verify_hostname "$HOST" -verify_return_error -tls1_3 -groups X25519MLKEM768 2>/dev/null)"
+        TLS_OUT="$(printf '' | timeout 10 openssl s_client -connect "$HOST:443" -servername "$HOST" -verify_hostname "$HOST" -verify_return_error -tls1_3 -groups X25519MLKEM768 2>&1)"
+        TLS_RC=$?
         VERIFY_LINE="$(printf '%s\n' "$TLS_OUT" | sed -nE 's/^Verify return code:[[:space:]]*(.*)$/\1/p' | head -n1)"
-        if [ -n "$VERIFY_LINE" ] && ! printf '%s' "$VERIFY_LINE" | grep -q '^0 '; then
-            warn "$HOST TLS identity check failed ($VERIFY_LINE)"
+        IDENTITY_OK=0
+        if [ "$TLS_RC" -eq 0 ] && printf '%s' "$VERIFY_LINE" | grep -q '^0 '; then
+            IDENTITY_OK=1
+        else
+            warn "$HOST TLS identity check failed (${VERIFY_LINE:-openssl exit $TLS_RC})"
         fi
         # Check the negotiated-group line, not just any mention of the name
         # (the requested group can appear in output even when negotiation failed).
@@ -125,10 +127,10 @@ if [ -n "$HOST" ]; then
         if [ -z "$NEG_GROUP" ]; then
             NEG_GROUP="$(printf '%s\n' "$TLS_OUT" | sed -nE 's/^Server Temp Key:[[:space:]]*([^,]*).*$/\1/p' | head -n1)"
         fi
-        if printf '%s' "$NEG_GROUP" | grep -qi '^X25519MLKEM768$'; then
+        if [ "$IDENTITY_OK" -eq 1 ] && printf '%s' "$NEG_GROUP" | grep -qi '^X25519MLKEM768$'; then
             ok "$HOST negotiated X25519MLKEM768"
         else
-            warn "$HOST did not negotiate X25519MLKEM768 (server may not support it yet, or needs the group enabled)"
+            warn "$HOST did not negotiate X25519MLKEM768 with a verified identity (server may not support it yet, or needs the group enabled)"
         fi
     fi
 else
@@ -159,7 +161,7 @@ else
 fi
 
 echo
-echo "7. pqfile tool — for external / USB drives"
+echo "7. pqfile tool"
 if command -v pqfile >/dev/null 2>&1 || [ -x ./pqfile ]; then
     ok "pqfile is available ($(command -v pqfile || echo ./pqfile))"
 else

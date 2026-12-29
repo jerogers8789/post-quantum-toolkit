@@ -239,8 +239,14 @@ func FuzzDecryptStream(f *testing.F) {
 	f.Add(enc.Bytes())
 	f.Add([]byte("PQF3"))
 	f.Add([]byte("PQF2xxxx"))
+	var legacy bytes.Buffer
+	if err := EncryptStreamPQF2(dk.EncapsulationKey(), bytes.NewReader([]byte("pqf2 seed")), &legacy); err != nil {
+		f.Fatal(err)
+	}
+	f.Add(legacy.Bytes())
 	f.Fuzz(func(t *testing.T, data []byte) {
 		_ = DecryptStream(dk, bytes.NewReader(data), &bytes.Buffer{})
+		_ = decryptStreamPQF2(dk, bytes.NewReader(data), &bytes.Buffer{})
 		_, _ = DecryptPQF1(dk, data)
 	})
 }
